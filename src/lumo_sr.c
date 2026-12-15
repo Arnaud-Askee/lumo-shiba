@@ -27,6 +27,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 #include "freertos/task.h"
 #include "esp_task_wdt.h"
 #include "esp_check.h"
@@ -445,12 +447,17 @@ esp_err_t lumo_sr_start(
 
   //Start tasks
   log_d("start tasks");
-  ret_val = xTaskCreatePinnedToCore(&audio_feed_task, "SR Feed Task", 4 * 1024, NULL, 5, &g_sr_data->feed_task, 0);
+  // Stacks in PSRAM (#23/#28): met BLE erbij bleef er intern geen 8 KB
+  // aaneengesloten over voor de detect-task ("Failed create audio detect
+  // task"). Deze tasks doen geen flash-operaties, dus PSRAM is veilig.
+  // (Zelf-verwijderen met vTaskDelete(NULL) lekt de stack: alleen bij stop.)
+  const UBaseType_t stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  ret_val = xTaskCreatePinnedToCoreWithCaps(&audio_feed_task, "SR Feed Task", 4 * 1024, NULL, 5, &g_sr_data->feed_task, 0, stack_caps);
   ESP_GOTO_ON_FALSE(pdPASS == ret_val, ESP_FAIL, err, "Failed create audio feed task");
   vTaskDelay(10);
-  ret_val = xTaskCreatePinnedToCore(&audio_detect_task, "SR Detect Task", 8 * 1024, NULL, 5, &g_sr_data->detect_task, 0);
+  ret_val = xTaskCreatePinnedToCoreWithCaps(&audio_detect_task, "SR Detect Task", 8 * 1024, NULL, 5, &g_sr_data->detect_task, 0, stack_caps);
   ESP_GOTO_ON_FALSE(pdPASS == ret_val, ESP_FAIL, err, "Failed create audio detect task");
-  ret_val = xTaskCreatePinnedToCore(&lumo_sr_handler_task, "SR Handler Task", 6 * 1024, NULL, configMAX_PRIORITIES - 1, &g_sr_data->handle_task, 0);
+  ret_val = xTaskCreatePinnedToCoreWithCaps(&lumo_sr_handler_task, "SR Handler Task", 6 * 1024, NULL, configMAX_PRIORITIES - 1, &g_sr_data->handle_task, 0, stack_caps);
   ESP_GOTO_ON_FALSE(pdPASS == ret_val, ESP_FAIL, err, "Failed create audio handler task");
 
   return ESP_OK;

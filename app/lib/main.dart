@@ -173,7 +173,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
     final list = _found.values.toList()..sort((a, b) => b.rssi.compareTo(a.rssi));
     return Scaffold(
       appBar: AppBar(title: const Text('Lumo'), backgroundColor: kIvory),
-      body: Column(
+      // SafeArea : le bouton du bas restait sous la barre de navigation.
+      body: SafeArea(
+        top: false,
+        child: Column(
         children: [
           Padding(
             padding: const EdgeInsets.all(24),
@@ -206,6 +209,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -318,7 +322,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(dev.name), backgroundColor: kIvory),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.paddingOf(context).bottom),
         children: [
           ValueListenableBuilder<LumoInfo?>(
             valueListenable: dev.info,
