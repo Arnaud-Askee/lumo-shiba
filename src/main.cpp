@@ -36,6 +36,11 @@ static constexpr uint32_t LOVE_DURATION_MS      = 2000;
 
 static constexpr uint8_t  BATTERY_LOW_PERCENT   = 20;
 
+// QSPI-klok van het CO5300-scherm (bibliotheek-default: 40 MHz). Zie #18.
+#ifndef DISPLAY_QSPI_HZ
+#define DISPLAY_QSPI_HZ 80000000
+#endif
+
 // Deep-sleep: na N seconden zonder interactie en zonder USB-voeding valt
 // Lumo in diepe slaap. Wakker worden via TP_INT (touch).
 static constexpr uint32_t SLEEP_TIMEOUT_MS      = 5 * 60 * 1000;   // 5 min
@@ -1019,7 +1024,7 @@ void setup() {
   setPupilStyle(settings.pupilStyle());   // voor de eerste presetFor()
   i18n::begin(static_cast<i18n::Lang>(settings.language()));
 
-  if (!gfx->begin()) {
+  if (!gfx->begin(DISPLAY_QSPI_HZ)) {
     Serial.println("canvas init faalde (PSRAM?)");
     while (true) { delay(1000); }
   }
