@@ -18,6 +18,7 @@ enum class Command : int8_t {
   WEATHER = 4, // "meteo"   -> weer
   HUG     = 5, // "calin"   -> regen van hartjes (#25)
   WALK    = 6, // "balade"  -> shiba wandelt over een pad (#26)
+  SCREAM  = 7, // "chouchoute" -> shiba-kop zoals de emoji 😱 (#29)
 };
 
 // Start op de achtergrond zodra de audio-codecs klaar zijn. Mislukt ESP-SR

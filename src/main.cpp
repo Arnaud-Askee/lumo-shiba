@@ -116,6 +116,7 @@ enum class AppMode : uint8_t {
   WALK,         // spraak "balade": shiba wandelt over een pad (#26)
   AGENDA,       // afspraken + mails van de telefoon (#23)
   MEDIA,        // muziek op de telefoon: hoes, titel, artiest (#28)
+  SCREAM,       // spraak "chouchoute": shiba-kop zoals de emoji 😱 (#29)
 };
 
 static AppMode g_mode = AppMode::EYES;
@@ -2020,6 +2021,8 @@ static bool     g_stick_active   = false;
 static uint32_t g_hug_start_ms   = 0;
 static bool     g_hug_active     = false;
 static uint32_t g_walk_start_ms  = 0;
+static uint32_t g_scream_start_ms = 0;
+static constexpr uint32_t SCREAM_ANIM_MS = 4000;   // "chouchoute" (#29)
 
 static void tickVoice() {
   const uint32_t now = millis();
@@ -2084,6 +2087,11 @@ static void tickVoice() {
       Serial.println(">>> BALADE (wandeling)");
       g_mode = AppMode::WALK;
       g_walk_start_ms = now;
+      break;
+    case voice::Command::SCREAM:
+      Serial.println(">>> CHOUCHOUTE (schreeuw)");
+      g_mode = AppMode::SCREAM;
+      g_scream_start_ms = now;
       break;
     default:
       break;
@@ -2246,6 +2254,85 @@ static bool renderWalk(uint32_t now) {
   return true;
 }
 
+// --- "Chouchoute" (#29): shiba-kop zoals de emoji 😱 ------------------------
+// Vooraanzicht: rood-oranje kop met crème wangen (urajiro), de bovenkant
+// trekt blauw weg zoals bij de emoji, wijd opengesperde ogen met kleine
+// pupillen, lange open mond en de pootjes tegen de wangen. Hij trilt.
+static uint16_t lerp565(uint16_t a, uint16_t b, float t) {
+  const int ar = a >> 11, ag = (a >> 5) & 63, ab = a & 31;
+  const int br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+  return (uint16_t)(((int)(ar + (br - ar) * t) << 11) | ((int)(ag + (bg - ag) * t) << 5) |
+                    (int)(ab + (bb - ab) * t));
+}
+
+static bool renderScream(uint32_t now) {
+  const int32_t dt = (int32_t)(now - g_scream_start_ms);
+  const uint32_t t = dt < 0 ? 0 : (uint32_t)dt;
+  if (t >= SCREAM_ANIM_MS) return false;
+  const float ft = (float)t;
+  // Inzoomen in de eerste 300 ms, daarna trillen.
+  const float grow = ft < 300.0f ? 0.6f + 0.4f * ft / 300.0f : 1.0f;
+  const int16_t jx = ft > 300.0f ? (int16_t)((esp_random() % 7) - 3) : 0;
+  const int16_t jy = ft > 300.0f ? (int16_t)((esp_random() % 5) - 2) : 0;
+  const int16_t cx = LCD_WIDTH / 2 + jx, cy = 250 + jy;
+  const int16_t R = (int16_t)(140 * grow);
+  auto S = [grow](int v) { return (int16_t)(v * grow); };
+
+  gfx->fillScreen(0x0000);
+  // Blauw trekt in 800 ms van boven naar beneden over de kop (tot ~45%).
+  const float blue = ft < 800.0f ? ft / 800.0f : 1.0f;
+  const uint16_t PALE_BLUE = 0x6D9F, FUR = SHIBA_RED;
+
+  // Oren: driehoeken met donkere binnenkant (krijgen het blauw mee).
+  const uint16_t ear = lerp565(FUR, PALE_BLUE, blue);
+  gfx->fillTriangle(cx - S(130), cy - S(40), cx - S(40), cy - S(120), cx - S(120), cy - S(185), ear);
+  gfx->fillTriangle(cx + S(130), cy - S(40), cx + S(40), cy - S(120), cx + S(120), cy - S(185), ear);
+  gfx->fillTriangle(cx - S(112), cy - S(70), cx - S(62), cy - S(115), cx - S(110), cy - S(160), 0x8A22);
+  gfx->fillTriangle(cx + S(112), cy - S(70), cx + S(62), cy - S(115), cx + S(110), cy - S(160), 0x8A22);
+
+  // Kop: per rij tekenen zodat de bovenkant blauw verloopt.
+  const int16_t blue_rows = (int16_t)(R * 0.9f * blue);
+  for (int16_t y = -R; y <= R; y++) {
+    const int16_t hw = (int16_t)sqrtf((float)(R * R - y * y));
+    const int16_t from_top = y + R;
+    uint16_t c = FUR;
+    if (from_top < blue_rows) c = lerp565(PALE_BLUE, FUR, (float)from_top / (float)(blue_rows + 1));
+    gfx->drawFastHLine(cx - hw, cy + y, 2 * hw + 1, c);
+  }
+  // Crème wangen en snuit (urajiro) + de crème stipjes boven de ogen.
+  gfx->fillEllipse(cx - S(62), cy + S(62), S(62), S(52), SHIBA_CREAM);
+  gfx->fillEllipse(cx + S(62), cy + S(62), S(62), S(52), SHIBA_CREAM);
+  gfx->fillEllipse(cx, cy + S(80), S(70), S(58), SHIBA_CREAM);
+  gfx->fillEllipse(cx - S(52), cy - S(70), S(14), S(8), SHIBA_CREAM);
+  gfx->fillEllipse(cx + S(52), cy - S(70), S(14), S(8), SHIBA_CREAM);
+
+  // Ogen: groot en wit, piepkleine pupillen die wat trillen.
+  const int16_t ey = cy - S(22);
+  for (int s = -1; s <= 1; s += 2) {
+    const int16_t ex = cx + s * S(50);
+    gfx->fillEllipse(ex, ey, S(30), S(38), 0xFFFF);
+    gfx->drawEllipse(ex, ey, S(30), S(38), SHIBA_DARK);
+    gfx->fillCircle(ex + (int16_t)((esp_random() % 3) - 1), ey + (int16_t)((esp_random() % 3) - 1),
+                    S(6), SHIBA_DARK);
+  }
+  // Neus en lange open mond (donker, met roze tong onderin).
+  gfx->fillEllipse(cx, cy + S(32), S(16), S(10), SHIBA_DARK);
+  const int16_t mouth_h = (int16_t)(S(44) * (ft < 400.0f ? ft / 400.0f : 1.0f)) + 2;
+  gfx->fillEllipse(cx, cy + S(96), S(22), mouth_h, SHIBA_DARK);
+  gfx->fillEllipse(cx, cy + S(96) + mouth_h / 2, S(14), mouth_h / 3 + 1, 0xC2B0);
+
+  // Pootjes tegen de wangen (crème, met teenlijntjes), armpjes van onderen.
+  for (int s = -1; s <= 1; s += 2) {
+    const int16_t px = cx + s * S(118), py = cy + S(64);
+    gfx->fillTriangle(px - S(26), LCD_HEIGHT, px + S(26), LCD_HEIGHT, px, py, FUR);
+    gfx->fillEllipse(px, py, S(30), S(40), SHIBA_CREAM);
+    for (int k = -1; k <= 1; k++) {
+      gfx->drawLine(px + k * S(10), py - S(36), px + k * S(10), py - S(20), 0xC5F1);
+    }
+  }
+  return true;
+}
+
 static void tickPetting(uint32_t now) {
   static float   path_px        = 0.0f;
   static int16_t last_x         = 0;
@@ -2397,6 +2484,11 @@ static void tickSerialCommands() {
       Serial.printf("[voice] drempel %.3f -> %d\n", thr, lumo_sr_set_threshold(thr));
     } else if (strcmp(line, "phon") == 0) {
       Serial.print(lumo_sr_debug_text());
+    } else if (strcmp(line, "scream") == 0) {
+      // Diagnose: chouchoute-animatie zonder spraak (#29).
+      g_mode = AppMode::SCREAM;
+      g_scream_start_ms = millis();
+      noteInteraction();
     } else if (strcmp(line, "walk") == 0) {
       // Diagnose: balade-animatie zonder spraak (#26).
       g_mode = AppMode::WALK;
@@ -2627,6 +2719,7 @@ void loop() {
         case AppMode::AGENDA:   handleAgendaInput(te);       break;
         case AppMode::MEDIA:    handleMediaInput(te);        break;
         case AppMode::WALK:     g_mode = AppMode::EYES;      break;   // tik = stoppen
+        case AppMode::SCREAM:   g_mode = AppMode::EYES;      break;
         default:                handleSubscreenInput(te);    break;
       }
     }
@@ -2670,7 +2763,16 @@ void loop() {
   // als hun inhoud verandert -- zie menuScreenKey().
   static uint32_t s_last_menu_key = 0;
   static bool     s_menu_drawn    = false;
-  if (g_mode == AppMode::WALK) {
+  if (g_mode == AppMode::SCREAM) {
+    if (renderScream(now)) {
+      gfx->flush();
+    } else {
+      g_mode = AppMode::EYES;   // terug naar de ogen, nog even geschrokken
+      triggerEmotion(Emotion::SCARED, SCARED_DURATION_MS, 1.0f);
+    }
+    s_menu_drawn    = true;
+    s_last_menu_key = 0;
+  } else if (g_mode == AppMode::WALK) {
     // Animatie over het hele scherm: elke frame tekenen + volledig flushen.
     if (renderWalk(now)) {
       gfx->flush();
@@ -2726,7 +2828,8 @@ void loop() {
         case AppMode::AGENDA:      renderAgenda();            break;
         case AppMode::MEDIA:       renderMedia();             break;
         case AppMode::EYES:
-        case AppMode::WALK:        break;   // hierboven afgehandeld
+        case AppMode::WALK:
+        case AppMode::SCREAM:      break;   // hierboven afgehandeld
       }
       gfx->flush();
       s_last_menu_key = key;

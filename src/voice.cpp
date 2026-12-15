@@ -75,11 +75,21 @@ const sr_cmd_t COMMANDS[] = {
   {(int)Command::WALK,    "balad"},
   {(int)Command::WALK,    "promenade"},   // ook een Engels woord: goed herkend
   {(int)Command::WALK,    "walk"},
+  // "chouchoute" /ʃuʃut/: Engelse spellingen van sj-oe-sj-oe-t. Zonder deze
+  // varianten hoorde het model er "photos" in.
+  {(int)Command::SCREAM,  "chouchoute"},
+  {(int)Command::SCREAM,  "shoo shoot"},
+  {(int)Command::SCREAM,  "shoe shoot"},
+  {(int)Command::SCREAM,  "shoo shoe"},
+  {(int)Command::SCREAM,  "shoo shoo"},
+  {(int)Command::SCREAM,  "shoo chute"},
+  {(int)Command::SCREAM,  "shoe shoe"},
+  {(int)Command::SCREAM,  "shush oot"},
 };
 
 const char* command_name(int id) {
-  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK"};
-  return (id >= 0 && id < 7) ? N[id] : "?";
+  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM"};
+  return (id >= 0 && id < 8) ? N[id] : "?";
 }
 
 volatile int8_t g_pending = (int8_t)Command::NONE;
@@ -144,7 +154,7 @@ void initTask(void*) {
                                  onEvent, nullptr);
   if (err == ESP_OK) {
     g_running = true;
-    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade)");
+    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute)");
   } else {
     g_start_err = (int)err;
     Serial.printf("[voice] ESP-SR start faalde (%d) -- alleen klap-detectie. "
