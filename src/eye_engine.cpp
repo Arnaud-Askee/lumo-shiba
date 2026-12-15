@@ -94,7 +94,11 @@ void EyeEngine::tick(uint32_t now_ms) {
   // zodat er een smalle horizontale stripe (breedte van het oog) zichtbaar
   // blijft = typisch "oog dicht" cartoon-look.
   if (_blink_active) {
-    uint32_t elapsed = now_ms - _blink_start_ms;
+    // blink() zet _blink_start_ms met millis(), wat later kan zijn dan de
+    // now_ms van deze frame: dan zou het verschil onderlopen en de blink
+    // direct eindigen. Negatief verschil = blink net gestart = 0.
+    const int32_t diff = (int32_t)(now_ms - _blink_start_ms);
+    uint32_t elapsed = diff < 0 ? 0u : (uint32_t)diff;
     if (elapsed >= BLINK_DURATION_MS) {
       _blink_active = false;
       scheduleNextAutoBlink(now_ms);

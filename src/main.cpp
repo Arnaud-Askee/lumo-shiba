@@ -1158,7 +1158,10 @@ void loop() {
   // anders bleef een open menu de accu leegtrekken. Instellingen worden in
   // goToDeepSleep() geflusht en de tijd staat al in de RTC (zie handleTimeTap).
   const bool on_battery = g_power.valid && !g_power.vbus_present && !g_power.is_charging;
-  if (on_battery && now - g_last_interaction_ms > SLEEP_TIMEOUT_MS) {
+  // LET OP: verse millis() i.p.v. `now`. noteInteraction()/triggerEmotion()
+  // zetten g_last_interaction_ms met millis() NA het begin van deze frame;
+  // `now - last` zou dan onderlopen (~4 miljard ms) en Lumo direct laten slapen.
+  if (on_battery && millis() - g_last_interaction_ms > SLEEP_TIMEOUT_MS) {
     goToDeepSleep();
   }
 
@@ -1208,7 +1211,9 @@ void loop() {
   if (g_mode == AppMode::EYES &&
       emotions.current() != Emotion::NEUTRAL &&
       emotions.current() != Emotion::SLEEPY &&
-      now - g_emotion_start_ms >= g_emotion_duration_ms) {
+      // Verse millis(): triggerEmotion() kan deze frame al na `now` hebben
+      // gezet, dan zou `now - start` onderlopen en de emotie direct stoppen.
+      millis() - g_emotion_start_ms >= g_emotion_duration_ms) {
     emotions.setEmotion(g_battery_low ? Emotion::SLEEPY : Emotion::NEUTRAL, 0.06f);
   }
   // Accu hersteld / opgeladen: wakker worden uit SLEEPY.
