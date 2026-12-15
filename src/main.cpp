@@ -667,6 +667,7 @@ static void handleEyesInput(TouchEvent te) {
       Serial.println(">>> ANGRY (te veel tikken)");
       triggerEmotion(Emotion::ANGRY, ANGRY_DURATION_MS, 1.0f);
       eyes.shake(4, 2500);   // subtiele tril van irritatie
+      audio.playScream();    // geïrriteerde blaf
       return;
     }
   }

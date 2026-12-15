@@ -116,8 +116,9 @@ esp_err_t es7210_init() {
   return ESP_OK;
 }
 
-// Scream is een ingebed PCM-sample (16-bit signed LE, 16kHz, stereo),
-// gegenereerd uit assets/scream.mp3 via raw_to_header.py.
+// Reactiegeluid = ingebed PCM-sample (16-bit signed LE, 16kHz, stereo):
+// een blaf (assets/bark.wav, Freesound #553189 door nachtmahrTV), via
+// assets/bark.raw + raw_to_header.py omgezet naar src/scream_pcm.h.
 
 // Mic-task: leest continu I2S-samples uit de codec en detecteert claps.
 // De I2S van Arduino-ESP32 werkt full-duplex -- tegelijk met de scream-task

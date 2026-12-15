@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // Audio-subsysteem voor Lumo: ES8311 codec + I2S driver.
-// Reactiegeluid = ingebed PCM-sample in flash (src/scream_pcm.h, 16 kHz,
+// Reactiegeluid (blaf) = ingebed PCM-sample in flash (src/scream_pcm.h, 16 kHz,
 // 16-bit stereo), gegenereerd uit assets/ via raw_to_header.py. Geen SD nodig.
 
 class Audio {

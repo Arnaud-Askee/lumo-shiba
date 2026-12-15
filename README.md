@@ -194,6 +194,7 @@ Lumo stands on the shoulders of:
 - [**RoboEyes**](https://github.com/FluxGarage/RoboEyes) by FluxGarage — conceptual inspiration for the emotion-driven eye system
 - [**ESP Web Tools**](https://esphome.github.io/esp-web-tools/) — browser-based flashing
 - The ES8311 codec driver included in `lib/es8311/` is derived from Waveshare and Espressif example code
+- Bark sound: [barking-dog-2](https://freesound.org/s/553189/) by nachtmahrTV on Freesound (CC0), trimmed to 1 s in `assets/bark.wav`
 
 Lumo was developed with assistance from [Claude Code](https://www.anthropic.com/claude-code).
 
