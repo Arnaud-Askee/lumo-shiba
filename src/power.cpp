@@ -32,6 +32,14 @@ bool Power::begin() {
   // Laden kan door de thermische bescherming uitgezet zijn (blijft zo in de
   // AXP, ook na een diepe slaap): bij het opstarten weer aan.
   pmu.enableCellbatteryCharge();
+  // PWR-knop (#22): kort en lang drukken als interrupt-status (we pollen).
+  // Lang = 1,5 s (herstarten); de AXP schakelt pas na 6 s hardwarematig
+  // uit: die noodstop blijft dus werken.
+  pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
+  pmu.clearIrqStatus();
+  pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ | XPOWERS_AXP2101_PKEY_LONG_IRQ);
+  pmu.setIrqLevel(XPOWERS_AXP2101_IRQ_TIME_1S5);
+  pmu.setPowerKeyPressOffTime(XPOWERS_POWEROFF_6S);
 
   _ready = true;
   Serial.println("[power] OK");
@@ -69,6 +77,16 @@ void Power::printDiag() {
                 st < 6 ? ST[st] : "?", ma, (unsigned)pmu.getBattVoltage(),
                 pmu.getBatteryPercent(), (unsigned)pmu.getVbusVoltage(),
                 (unsigned)pmu.getSystemVoltage());
+}
+
+PowerKey Power::takeKey() {
+  if (!_ready) return PowerKey::NONE;
+  pmu.getIrqStatus();
+  const bool lng = pmu.isPekeyLongPressIrq();
+  const bool sht = pmu.isPekeyShortPressIrq();
+  if (!lng && !sht) return PowerKey::NONE;
+  pmu.clearIrqStatus();
+  return lng ? PowerKey::LONG : PowerKey::SHORT;
 }
 
 PowerStatus Power::read() {

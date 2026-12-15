@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
@@ -12,6 +13,7 @@ class LumoUuids {
   static final settings = Uuid.parse('5b1a0002$_base');
   static final time = Uuid.parse('5b1a0003$_base');
   static final weather = Uuid.parse('5b1a0004$_base');
+  static final photo = Uuid.parse('5b1a0009$_base');
 }
 
 /// Réglages du chien, tels qu'échangés en JSON sur la caractéristique SETTINGS.
@@ -57,6 +59,10 @@ class LumoInfo {
   final bool usb;
   final int photos;
   final bool voice;
+  final int fsTotal;   // mémoire photos, octets
+  final int fsUsed;
+  final int upN;       // nombre d'envois de photos traités
+  final bool upOk;
 
   LumoInfo.fromJson(Map<String, dynamic> j)
       : firmware = (j['fw'] ?? '') as String,
@@ -64,7 +70,11 @@ class LumoInfo {
         charging = (j['charging'] ?? false) as bool,
         usb = (j['usb'] ?? false) as bool,
         photos = (j['photos'] ?? 0) as int,
-        voice = (j['voice'] ?? false) as bool;
+        voice = (j['voice'] ?? false) as bool,
+        fsTotal = (j['fs_total'] ?? 0) as int,
+        fsUsed = (j['fs_used'] ?? 0) as int,
+        upN = (j['up_n'] ?? 0) as int,
+        upOk = (j['up_ok'] ?? false) as bool;
 }
 
 /// Météo envoyée au chien (caractéristique WEATHER) : le téléphone sert de
@@ -113,6 +123,7 @@ class LumoDevice {
   final connected = ValueNotifier<bool>(false);
   final settings = ValueNotifier<LumoSettings?>(null);
   final info = ValueNotifier<LumoInfo?>(null);
+  int _mtu = 23;
 
   QualifiedCharacteristic _char(Uuid c) => QualifiedCharacteristic(
       serviceId: LumoUuids.service, characteristicId: c, deviceId: id);
@@ -126,7 +137,7 @@ class LumoDevice {
       switch (u.connectionState) {
         case DeviceConnectionState.connected:
           try {
-            await _ble.requestMtu(deviceId: id, mtu: 247);
+            _mtu = await _ble.requestMtu(deviceId: id, mtu: 247);
             await _ble.discoverAllServices(id);
             await refreshInfo();
             await _readSettings();
@@ -197,5 +208,36 @@ class LumoDevice {
   Future<void> sendWeather(LumoWeather w) async {
     await _ble.writeCharacteristicWithResponse(_char(LumoUuids.weather),
         value: utf8.encode(jsonEncode(w.toJson())));
+  }
+
+  /// Envoie une photo (JPEG 464x464) au chien, en morceaux. [progress] reçoit
+  /// 0..1. Attend la confirmation du chien (INFO up_n) : true = enregistrée.
+  Future<bool> uploadPhoto(Uint8List jpeg, {void Function(double)? progress}) async {
+    final c = _char(LumoUuids.photo);
+    await refreshInfo();
+    final before = info.value?.upN ?? 0;
+    final start = ByteData(5)
+      ..setUint8(0, 1)
+      ..setUint32(1, jpeg.length, Endian.little);
+    await _ble.writeCharacteristicWithResponse(c, value: start.buffer.asUint8List());
+    final chunk = (_mtu - 3 - 5).clamp(20, 239);
+    for (var off = 0; off < jpeg.length; off += chunk) {
+      final end = (off + chunk).clamp(0, jpeg.length);
+      final b = BytesBuilder(copy: false)
+        ..addByte(2)
+        ..add((ByteData(4)..setUint32(0, off, Endian.little)).buffer.asUint8List())
+        ..add(jpeg.sublist(off, end));
+      await _ble.writeCharacteristicWithResponse(c, value: b.takeBytes());
+      progress?.call(end / jpeg.length);
+    }
+    await _ble.writeCharacteristicWithResponse(c, value: [3]);
+    // Le chien écrit en flash puis met INFO à jour.
+    for (var i = 0; i < 30; i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      await refreshInfo();
+      final inf = info.value;
+      if (inf != null && inf.upN != before) return inf.upOk;
+    }
+    return false;
   }
 }

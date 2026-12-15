@@ -15,6 +15,15 @@ void begin();
 
 size_t count();
 
+// Geheugen voor foto's (LittleFS), in bytes.
+size_t totalBytes();
+size_t usedBytes();
+
+// Foto opslaan (via de app, BLE). Controleert de JPEG (max 466x466,
+// veelvoud van 16) en de vrije ruimte. Geeft de index van de nieuwe foto
+// of -1.
+int add(const uint8_t* data, size_t len);
+
 // Decodeer foto `index` gecentreerd in gfx (meestal de canvas; die moet
 // al gewist zijn). Geeft false als lezen of decoderen faalt.
 bool draw(Arduino_GFX* gfx, size_t index);

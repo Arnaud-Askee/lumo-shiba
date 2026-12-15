@@ -21,6 +21,12 @@
 //                                   0x01 id:u32 size:u32 = start
 //                                   0x02 offset:u32 data... = data
 //                                   0x03 id:u32 = klaar
+//   ...0009 PHOTO     write         foto toevoegen aan het geheugen (JPEG),
+//                                   zelfde stukken als ART maar zonder id:
+//                                   0x01 size:u32 / 0x02 offset:u32 data /
+//                                   0x03 = klaar. Resultaat in INFO
+//                                   (up_n telt op, up_ok), plus fs_total
+//                                   en fs_used in bytes.
 //
 // De BLE-callbacks draaien in de NimBLE-task. Ze zetten alleen data klaar;
 // toepassen (I2C, scherm, NVS) gebeurt in loop() via de take*()-functies.
@@ -46,5 +52,10 @@ bool takeMedia(String& json_out);
 // Laatst volledig ontvangen hoes (JPEG in PSRAM). De buffer blijft geldig
 // tot de volgende takeArt() die true geeft.
 bool takeArt(const uint8_t*& data, size_t& len, uint32_t& id);
+
+// Volledig ontvangen foto (JPEG in PSRAM). Na verwerken photoDone()
+// aanroepen: pas dan wordt een volgende upload aangenomen.
+bool takePhoto(const uint8_t*& data, size_t& len);
+void photoDone();
 
 }  // namespace ble

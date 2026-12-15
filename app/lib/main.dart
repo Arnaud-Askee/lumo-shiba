@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'lumo_device.dart';
+import 'photos_card.dart';
 import 'relay.dart';
 import 'weather_service.dart';
 
@@ -358,6 +359,7 @@ class _HomeScreenState extends State<HomeScreen> {
               trailing: IconButton(icon: const Icon(Icons.refresh), onPressed: _syncAll),
             ),
           ),
+          PhotosCard(device: dev),
           RelayCard(address: dev.id),
           const SizedBox(height: 8),
           ValueListenableBuilder<LumoSettings?>(

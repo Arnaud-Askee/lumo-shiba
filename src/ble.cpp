@@ -10,6 +10,7 @@ namespace ble {
 namespace {
 
 constexpr char SERVICE_UUID[]  = "5b1a0000-6c75-4d6f-9e2a-8f3c1d2e4b70";
+constexpr char PHOTO_UUID[]    = "5b1a0009-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char INFO_UUID[]     = "5b1a0001-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char SETTINGS_UUID[] = "5b1a0002-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char TIME_UUID[]     = "5b1a0003-6c75-4d6f-9e2a-8f3c1d2e4b70";
@@ -132,6 +133,49 @@ class ArtCb : public BLECharacteristicCallbacks {
   }
 };
 
+// Foto-upload: een vaste PSRAM-buffer. Tijdens het wegschrijven door loop()
+// (g_photo_ready) worden nieuwe uploads genegeerd; de app wacht op INFO.
+constexpr size_t PHOTO_MAX = 256 * 1024;
+uint8_t*       g_photo_buf   = nullptr;
+size_t         g_photo_size  = 0;
+size_t         g_photo_len   = 0;
+bool           g_photo_ok    = false;
+volatile bool  g_photo_ready = false;
+
+class PhotoCb : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* c) override {
+    if (!g_photo_buf || g_photo_ready) return;
+    String v = c->getValue();
+    const uint8_t* b = (const uint8_t*)v.c_str();
+    const size_t n = v.length();
+    if (n < 1) return;
+    switch (b[0]) {
+      case 0x01:   // start: totale grootte
+        if (n < 5) return;
+        g_photo_size = rdU32(b + 1);
+        g_photo_len  = 0;
+        g_photo_ok   = g_photo_size > 0 && g_photo_size <= PHOTO_MAX;
+        break;
+      case 0x02: {  // data op offset (moet aansluiten)
+        if (n < 5) return;
+        const uint32_t off = rdU32(b + 1);
+        const size_t   len = n - 5;
+        if (!g_photo_ok || off != g_photo_len || off + len > g_photo_size) {
+          g_photo_ok = false;
+          return;
+        }
+        memcpy(g_photo_buf + off, b + 5, len);
+        g_photo_len += len;
+        break;
+      }
+      case 0x03:   // klaar
+        if (g_photo_ok && g_photo_len == g_photo_size) g_photo_ready = true;
+        g_photo_ok = false;
+        break;
+    }
+  }
+};
+
 class ServerCb : public BLEServerCallbacks {
   void onConnect(BLEServer*) override {
     g_connected = true;
@@ -232,6 +276,11 @@ void begin() {
   }
   svc->createCharacteristic(ART_UUID, BLECharacteristic::PROPERTY_WRITE)
       ->setCallbacks(new ArtCb());
+  if (!g_photo_buf) {
+    g_photo_buf = (uint8_t*)heap_caps_malloc(PHOTO_MAX, MALLOC_CAP_SPIRAM);
+  }
+  svc->createCharacteristic(PHOTO_UUID, BLECharacteristic::PROPERTY_WRITE)
+      ->setCallbacks(new PhotoCb());
   svc->start();
 
   BLEAdvertising* adv = BLEDevice::getAdvertising();
@@ -320,5 +369,14 @@ bool takeTime(uint32_t& out) {
   portEXIT_CRITICAL(&g_mux);
   return true;
 }
+
+bool takePhoto(const uint8_t*& data, size_t& len) {
+  if (!g_photo_ready) return false;
+  data = g_photo_buf;
+  len  = g_photo_len;
+  return true;
+}
+
+void photoDone() { g_photo_ready = false; }
 
 }  // namespace ble

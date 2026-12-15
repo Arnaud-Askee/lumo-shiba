@@ -20,6 +20,8 @@ int drawBlock(JPEGDRAW* d) {
   return 1;
 }
 
+bool g_mounted = false;
+
 bool isJpeg(const String& name) {
   String n = name;
   n.toLowerCase();
@@ -36,6 +38,7 @@ void begin() {
     Serial.println("[foto] geen LittleFS (pio run -t uploadfs)");
     return;
   }
+  g_mounted = true;
   File dir = LittleFS.open("/photos");
   if (dir && dir.isDirectory()) {
     for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
@@ -49,6 +52,60 @@ void begin() {
 }
 
 size_t count() { return g_files.size(); }
+
+size_t totalBytes() { return g_mounted ? LittleFS.totalBytes() : 0; }
+size_t usedBytes() { return g_mounted ? LittleFS.usedBytes() : 0; }
+
+int add(const uint8_t* data, size_t len) {
+  if (!data || len < 4 || data[0] != 0xFF || data[1] != 0xD8) {
+    Serial.println("[foto] upload: geen JPEG");
+    return -1;
+  }
+  if (!g_jpeg.openRAM(const_cast<uint8_t*>(data), (int)len, drawBlock)) {
+    Serial.println("[foto] upload: JPEG onleesbaar");
+    return -1;
+  }
+  const int w = g_jpeg.getWidth(), h = g_jpeg.getHeight();
+  g_jpeg.close();
+  // Zie drawJpeg(): JPEGDEC 1.8.5 houdt van veelvouden van 16.
+  if (w % 16 || h % 16 || w > 466 || h > 466) {
+    Serial.printf("[foto] upload: %dx%d geweigerd\n", w, h);
+    return -1;
+  }
+  if (!g_mounted) {
+    // Nog nooit een filesystem: nu formatteren (duurt een paar seconden).
+    Serial.println("[foto] LittleFS formatteren...");
+    if (!LittleFS.begin(true)) return -1;
+    g_mounted = true;
+  }
+  if (usedBytes() + len + 16 * 1024 > totalBytes()) {
+    Serial.println("[foto] upload: geheugen vol");
+    return -1;
+  }
+  LittleFS.mkdir("/photos");
+  // Naam: u0001.jpg, u0002.jpg ... na de hoogste bestaande.
+  int next = 1;
+  for (const String& f : g_files) {
+    if (f.startsWith("/photos/u")) next = max(next, (int)f.substring(9).toInt() + 1);
+  }
+  char path[32];
+  snprintf(path, sizeof(path), "/photos/u%04d.jpg", next);
+  File f = LittleFS.open(path, "w");
+  if (!f) return -1;
+  const size_t wrote = f.write(data, len);
+  f.close();
+  if (wrote != len) {
+    LittleFS.remove(path);
+    Serial.println("[foto] upload: schrijven mislukt");
+    return -1;
+  }
+  g_files.push_back(path);
+  std::sort(g_files.begin(), g_files.end());
+  const int idx = (int)(std::find(g_files.begin(), g_files.end(), String(path)) - g_files.begin());
+  Serial.printf("[foto] %s opgeslagen (%u bytes, %dx%d), %u/%u bytes gebruikt\n", path,
+                (unsigned)len, w, h, (unsigned)usedBytes(), (unsigned)totalBytes());
+  return idx;
+}
 
 bool draw(Arduino_GFX* gfx, size_t index) {
   if (index >= g_files.size()) return false;

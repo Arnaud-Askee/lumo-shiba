@@ -6,7 +6,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import java.io.ByteArrayOutputStream
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
@@ -19,6 +28,13 @@ import io.flutter.plugin.common.MethodChannel
  */
 class MainActivity : FlutterActivity() {
     private var calendarResult: MethodChannel.Result? = null
+    private var photoResult: MethodChannel.Result? = null
+
+    companion object {
+        const val REQ_PHOTO = 43
+        const val PHOTO_SIZE = 464      // veelvoud van 16 (JPEGDEC op de chien)
+        const val PHOTO_MAX = 200 * 1024
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -71,6 +87,16 @@ class MainActivity : FlutterActivity() {
                             Uri.parse("package:$packageName")))
                         result.success(true)
                     }
+                    "pickPhoto" -> {
+                        photoResult?.success(null)
+                        photoResult = result
+                        val i = if (Build.VERSION.SDK_INT >= 33) {
+                            Intent(MediaStore.ACTION_PICK_IMAGES)
+                        } else {
+                            Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+                        }
+                        startActivityForResult(i, REQ_PHOTO)
+                    }
                     "requestBatteryExemption" -> {
                         requestBatteryExemption()
                         result.success(true)
@@ -78,6 +104,61 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PHOTO) return
+        val res = photoResult ?: return
+        photoResult = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) { res.success(null); return }
+        val main = Handler(Looper.getMainLooper())
+        Thread {
+            val bytes = try { preparePhoto(uri) } catch (e: Exception) { null }
+            main.post { res.success(bytes) }
+        }.start()
+    }
+
+    // Foto voor de chien: EXIF-rotatie, vierkant uit het midden, 464x464 JPEG.
+    private fun preparePhoto(uri: Uri): ByteArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val minSide = minOf(bounds.outWidth, bounds.outHeight)
+        if (minSide <= 0) return null
+        var sample = 1
+        while (minSide / (sample * 2) >= PHOTO_SIZE * 2) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        var bmp = contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+        val orient = try {
+            contentResolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (e: Exception) { ExifInterface.ORIENTATION_NORMAL }
+        val deg = when (orient) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (deg != 0f) {
+            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
+                Matrix().apply { postRotate(deg) }, true)
+        }
+        val side = minOf(bmp.width, bmp.height)
+        val sq = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+        val scaled = Bitmap.createScaledBitmap(sq, PHOTO_SIZE, PHOTO_SIZE, true)
+        var quality = 88
+        while (true) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (out.size() <= PHOTO_MAX || quality <= 40) return out.toByteArray()
+            quality -= 10
+        }
     }
 
     private fun hasCalendar() =

@@ -197,11 +197,18 @@ static void openClock() {
 
 // Index van de getoonde foto in het PHOTO-scherm (#19).
 static size_t g_photo_index = 0;
+// Foto-uploads via de app: teller en resultaat van de laatste (in INFO).
+static uint32_t g_photo_up_n  = 0;
+static bool     g_photo_up_ok = false;
 
 // Laatst gelezen AXP2101-status. Wordt elke 1.5 s ververst door
 // tickPowerEvents(); loop() en het batterij-scherm lezen deze cache i.p.v.
 // per frame 4 I2C-transacties te doen op de met touch/IMU gedeelde bus.
 static PowerStatus g_power{};
+
+// Scherm uit via de linkerknop (#22). Aan met nog een klik of "Vulk".
+static bool    g_screen_off = false;
+static uint8_t g_applied_brightness = 0;   // 0 = opnieuw toepassen
 
 static void goToDeepSleep() {
   Serial.println("[sleep] naar diepe slaap; wake op touch (GPIO11)");
@@ -1064,7 +1071,11 @@ static String infoJson() {
     d["charging"] = g_power.is_charging;
     d["usb"]      = g_power.vbus_present;
   }
-  d["photos"] = photos::count();
+  d["photos"]   = photos::count();
+  d["fs_total"] = photos::totalBytes();
+  d["fs_used"]  = photos::usedBytes();
+  d["up_n"]     = g_photo_up_n;
+  d["up_ok"]    = g_photo_up_ok;
   const net::Status ns = net::status();
   d["wifi"]   = ns.ssid;
   d["voice"]  = voice::running();
@@ -1180,6 +1191,24 @@ static void tickBle(uint32_t now) {
     size_t   art_len;
     uint32_t art_id;
     if (ble::takeArt(art, art_len, art_id)) phone::setArt(art, art_len, art_id);
+  }
+
+  // Nieuwe foto van de app: opslaan en meteen laten zien.
+  {
+    const uint8_t* ph;
+    size_t ph_len;
+    if (ble::takePhoto(ph, ph_len)) {
+      const int idx = photos::add(ph, ph_len);
+      ble::photoDone();
+      g_photo_up_ok = idx >= 0;
+      g_photo_up_n++;
+      if (idx >= 0 && !g_screen_off) {
+        g_photo_index = (size_t)idx;
+        g_mode        = AppMode::PHOTO;
+        noteInteraction();
+      }
+      ble::publishInfo(infoJson());
+    }
   }
 
   uint32_t t;
@@ -2024,6 +2053,47 @@ static uint32_t g_walk_start_ms  = 0;
 static uint32_t g_scream_start_ms = 0;
 static constexpr uint32_t SCREAM_ANIM_MS = 4000;   // "chouchoute" (#29)
 
+static void screenOff() {
+  if (g_screen_off) return;
+  Serial.println(">>> scherm uit (PWR)");
+  g_screen_off      = true;
+  g_mode            = AppMode::EYES;
+  g_listen_until_ms = 0;
+  panel->setBrightness(0);
+  panel->displayOff();
+}
+
+static void screenOn() {
+  if (!g_screen_off) return;
+  Serial.println(">>> scherm aan");
+  g_screen_off = false;
+  panel->displayOn();
+  g_applied_brightness = 0;   // tickScreenSaver zet de helderheid opnieuw
+  eyes.invalidate();
+  noteInteraction();
+}
+
+// Linkerknop (#22): kort = scherm uit/aan, lang (1,5 s) = herstarten.
+static void tickPowerKey(uint32_t now) {
+  static uint32_t last = 0;
+  if (now - last < 100) return;
+  last = now;
+  const PowerKey k = power_mgr.takeKey();
+  if (k == PowerKey::SHORT) {
+    if (g_screen_off) screenOn();
+    else              screenOff();
+  } else if (k == PowerKey::LONG) {
+    Serial.println(">>> herstarten (PWR lang)");
+    if (g_screen_off) panel->displayOn();
+    gfx->fillScreen(0x0000);
+    drawCenteredText("...", LCD_HEIGHT / 2, 6, getGlobalEyeColor());
+    gfx->flush();
+    settings.tick(0xFFFFFFFF);   // instellingen eerst wegschrijven
+    delay(300);
+    ESP.restart();
+  }
+}
+
 static void tickVoice() {
   const uint32_t now = millis();
   if (g_listen_until_ms && (int32_t)(now - g_listen_until_ms) >= 0) {
@@ -2034,6 +2104,7 @@ static void tickVoice() {
   if (c == voice::Command::NONE) return;
 
   if (c == voice::Command::VULK) {
+    screenOn();   // scherm uit (#22): "Vulk" maakt hem weer wakker
     // Zijn naam: blaf, strak aankijken, en VOICE_LISTEN_MS luisteren (#24).
     Serial.println(">>> VULK (naam) -- luistert");
     noteInteraction();
@@ -2416,7 +2487,6 @@ static void tickScreenSaver(uint32_t now) {
 
   // Helderheid = instelling (app, #10), of gedimd na DIM_AFTER_MS.
   static bool    dimmed  = false;
-  static uint8_t applied = 0;
   const bool want_dim = idle >= DIM_AFTER_MS;
   if (want_dim != dimmed) {
     dimmed = want_dim;
@@ -2425,8 +2495,8 @@ static void tickScreenSaver(uint32_t now) {
   uint8_t b = settings.brightness();
   if (g_thermal_hot && b > 80) b = 80;   // warm: minder stroom voor het scherm
   const uint8_t target = dimmed ? (b < BRIGHTNESS_DIM ? b : BRIGHTNESS_DIM) : b;
-  if (target != applied) {
-    applied = target;
+  if (target != g_applied_brightness) {
+    g_applied_brightness = target;
     panel->setBrightness(target);
   }
 
@@ -2649,6 +2719,7 @@ void loop() {
   touch.tick(now);
   tickPowerEvents(now);
   tickThermal(now);
+  tickPowerKey(now);
   tickIdleLook(now);
   settings.tick(now);
   tickSerialCommands();
@@ -2671,6 +2742,19 @@ void loop() {
   // `now - last` zou dan onderlopen (~4 miljard ms) en Lumo direct laten slapen.
   if (on_battery && millis() - g_last_interaction_ms > SLEEP_TIMEOUT_MS) {
     goToDeepSleep();
+  }
+
+  // Scherm uit (#22): niets tekenen, aanraken/oppakken/klappen negeren. Alleen
+  // de stem ("Vulk") en de PWR-knop maken hem wakker; BLE blijft bijwerken.
+  if (g_screen_off) {
+    imu.consumeEvent();
+    touch.consumeEvent();
+    if (audio.clapPending()) audio.consumeClap();
+    tickVoice();
+    tickBle(now);
+    const uint32_t frame_ms = millis() - now;
+    if (frame_ms < 20) delay(20 - frame_ms);
+    return;
   }
 
   // IMU pickup werkt in elk scherm: een schrikmoment overschrijft alles.
