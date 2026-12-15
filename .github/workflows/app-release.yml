@@ -41,6 +41,23 @@ jobs:
       - name: Tests
         run: flutter test
 
+      - name: Release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LUMO_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.LUMO_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Secret LUMO_KEYSTORE_BASE64 manquant : impossible de signer."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lumo-release.jks"
+          {
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyPassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=lumo"
+            echo "storeFile=$RUNNER_TEMP/lumo-release.jks"
+          } > android/key.properties
+
       - name: Build APK release
         run: flutter build apk --release
         env:
