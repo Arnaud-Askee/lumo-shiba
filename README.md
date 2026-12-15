@@ -35,17 +35,23 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 - Seven emotions: neutral, happy, angry, surprised, sleepy, scared, love
 - Smooth frame-rate-independent animations with blinking, shake, and look targets
 - Natural idle behavior: random saccades, spontaneous blinks
-- Multiple eye styles (capsule, heart) — easily extended
+- Shiba eye style: amber iris with soft highlights, a pupil and a glint that follow the gaze inside the eye, smiling ^ ^ eyes when happy (toggle with `pupil on` / `pupil off` on the serial console)
+- Multiple eye styles (shiba, original capsule, heart) — easily extended
 - Configurable screen orientation — mount Lumo in any direction
 
 **Reactive interaction**
 - Touch gestures: tap, double-tap, swipe, tap-spam detection
+- Petting: keep a finger on the screen and stroke — the eyes follow your finger, Lumo gets happy, then heart-eyed
 - Pickup detection via 6-axis IMU — Lumo gets startled when lifted
 - Clap detection via the onboard microphones
 - USB plug/unplug events trigger emotion changes
 - Battery-aware mood — Lumo gets sleepy when low on power
 
-**On-device menus** (swipe left from the main screen)
+**Clock** (swipe left from the eyes, or press the right-hand BOOT button)
+- Large time, localized day and date, and a 60-dot seconds ring in the eye color
+- Returns to the eyes by itself after 5 s; swipe right, tap or press the button to go back sooner
+
+**On-device menus** (swipe down from the top edge of the screen; swipe up to close)
 - **Status** — battery percentage, voltage, charging state
 - **Volume** — live preview, persisted across reboots
 - **Eye color** — HSV color ring
@@ -58,11 +64,12 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 
 **Power & persistence**
 - Deep-sleep after idle, wake on touch
+- AMOLED care: dims after 2 min without interaction, menus fall back to the eyes after 1 min, and the eyes' resting position slowly shifts a few pixels every 3 min
 - Settings stored in NVS (volume, color, language, orientation)
 - RTC keeps time through power cycles
 
 **Multilingual**
-- 🇬🇧 English · 🇳🇱 Dutch · 🇪🇸 Spanish
+- 🇫🇷 French (default) · 🇬🇧 English · 🇳🇱 Dutch · 🇪🇸 Spanish
 - Switchable from the on-device Settings menu — no reflash required
 - More languages welcome via PR
 
@@ -128,10 +135,12 @@ Most behavior is tweakable without recompiling — through the on-device menus o
 |---|---|---|
 | Eye color | Eye color menu | Orange |
 | Volume | Volume menu | 85% |
-| Language | Settings menu | Dutch |
+| Language | Settings menu | French |
 | Screen orientation | Settings menu | 90° |
 | Date and time | Settings menu | RTC-backed |
-| Idle-to-sleep timeout | `src/main.cpp` | 5 min |
+| Idle-to-sleep timeout (battery) | `src/main.cpp` | 5 min |
+| Dim after idle / menu back to eyes | `src/main.cpp` | 2 min / 1 min |
+| Eye style (shiba / original) | Serial console: `pupil on` / `pupil off` | Shiba |
 | Clap detection threshold | `src/audio.cpp` | 8000 |
 
 Adding new languages, emotions, or eye styles is straightforward — see the structure of `src/lang/`, `src/emotion.cpp`, and `src/eye_engine.cpp` respectively.
@@ -148,7 +157,8 @@ Adding new languages, emotions, or eye styles is straightforward — see the str
 - ✅ On-device menus (status, volume, eye color, settings)
 - ✅ Configurable orientation, language, date and time
 - ✅ Deep-sleep with touch wake
-- ✅ Multilingual (EN/NL/ES)
+- ✅ Multilingual (FR/EN/NL/ES)
+- ✅ Clock screen, petting, shiba eyes, AMOLED burn-in protection
 
 **Planned**
 - Tilt-to-look using the gyroscope
@@ -164,7 +174,7 @@ Adding new languages, emotions, or eye styles is straightforward — see the str
 
 Pull requests, issues, and ideas are welcome. Some easy ways to help:
 
-- **Add a language** — see `src/lang/` for the existing English, Dutch, and Spanish files
+- **Add a language** — see `src/lang/` for the existing French, English, Dutch, and Spanish files
 - **Add a new emotion** — see how the seven existing ones are defined in `src/emotion.cpp`
 - **Add a new eye style** — see the capsule and heart implementations in `src/eye_engine.cpp`
 - **Share your build** — post a photo or video in [Discussions](../../discussions)

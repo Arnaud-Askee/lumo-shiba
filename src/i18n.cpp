@@ -6,6 +6,7 @@
 extern const i18n::LangTable LANG_NL;
 extern const i18n::LangTable LANG_EN;
 extern const i18n::LangTable LANG_ES;
+extern const i18n::LangTable LANG_FR;
 
 namespace {
 
@@ -15,9 +16,10 @@ const i18n::LangTable* const TABLES[i18n::LANG_COUNT] = {
   &LANG_NL,
   &LANG_EN,
   &LANG_ES,
+  &LANG_FR,
 };
 
-const i18n::LangTable* g_current = &LANG_NL;
+const i18n::LangTable* g_current = &LANG_FR;
 
 }  // namespace
 

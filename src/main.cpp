@@ -1,9 +1,10 @@
 // Lumo - hoofdloop met emotie + menu-UI.
 // Mode-switching:
-//   - Swipe links in EYES -> MENU (4 knoppen)
+//   - Swipe omlaag vanaf de bovenrand in EYES -> MENU (4 knoppen) (#5)
+//   - Swipe links in EYES of BOOT-knop (GPIO0) -> CLOCK; na 5 s terug (#6)
 //   - Tap op knop in MENU -> BATTERY / VOLUME / COLOR / SETTINGS
 //   - Tap of swipe rechts in sub-scherm -> terug naar MENU
-//   - Swipe rechts in MENU -> terug naar EYES
+//   - Swipe omhoog of rechts in MENU -> terug naar EYES
 
 #include <Arduino.h>
 #include <Arduino_GFX_Library.h>
@@ -44,6 +45,30 @@ static uint32_t g_last_interaction_ms = 0;
 static constexpr uint8_t  TAP_SPAM_THRESHOLD    = 4;
 static constexpr uint32_t TAP_SPAM_WINDOW_MS    = 1500;
 
+// Menu openen: swipe omlaag die begint binnen deze afstand van de bovenrand (#5).
+static constexpr int16_t  MENU_SWIPE_TOP_PX     = 110;
+
+// Aaien (#7): vinger > PET_HOLD_MS op het scherm = aaien; de ogen volgen de
+// vinger. Afgelegde weg tijdens het aaien bepaalt de emotie.
+static constexpr uint32_t PET_HOLD_MS           = 350;
+static constexpr float    PET_HAPPY_PX          = 250.0f;
+static constexpr float    PET_LOVE_PX           = 1200.0f;
+static constexpr uint32_t PET_EMOTION_MS        = 2500;   // na loslaten nog zo lang
+static constexpr float    PET_LOOK_RANGE        = 0.7f;
+
+// Rechterknop = BOOT (GPIO0, strapping pin: alleen als input met pull-up) (#6).
+static constexpr uint8_t  BOOT_BUTTON_PIN       = 0;
+static constexpr uint32_t BUTTON_DEBOUNCE_MS    = 30;
+static constexpr uint32_t CLOCK_SHOW_MS         = 5000;   // klok valt na 5 s terug naar het gezicht
+
+// AMOLED-bescherming (#14).
+static constexpr uint8_t  BRIGHTNESS_NORMAL     = 180;
+static constexpr uint8_t  BRIGHTNESS_DIM        = 40;
+static constexpr uint32_t DIM_AFTER_MS          = 2 * 60 * 1000;   // dimmen na 2 min idle
+static constexpr uint32_t MENU_IDLE_RETURN_MS   = 60 * 1000;       // menu -> ogen na 1 min
+static constexpr uint32_t PIXEL_SHIFT_EVERY_MS  = 3 * 60 * 1000;   // rustpositie verschuiven
+static constexpr int16_t  PIXEL_SHIFT_MAX_PX    = 6;
+
 static Arduino_DataBus* bus = new Arduino_ESP32QSPI(
     LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
 
@@ -68,6 +93,7 @@ enum class AppMode : uint8_t {
   TIME,
   LANGUAGE,
   ORIENTATION,
+  CLOCK,        // grote klok + datum + seconde-ring (#6)
 };
 
 static AppMode g_mode = AppMode::EYES;
@@ -119,6 +145,14 @@ static bool pointInButton(const TouchPoint& p, const MenuButton& b) {
 static uint32_t g_emotion_start_ms    = 0;
 static uint32_t g_emotion_duration_ms = 0;
 
+// Aaien (#7): actief zolang de vinger lang genoeg ligt. g_suppress_touch_event
+// slikt het swipe-event dat het loslaten na een aai-emotie kan opleveren.
+static bool g_petting              = false;
+
+// Moment waarop het klok-scherm geopend werd (auto-terug na CLOCK_SHOW_MS).
+static uint32_t g_clock_opened_ms  = 0;
+static bool g_suppress_touch_event = false;
+
 // Forward declaration (definitie staat verderop in het bestand).
 static void drawCenteredText(const char* text, int16_t cy, uint8_t text_size, uint16_t color);
 
@@ -130,6 +164,12 @@ static void triggerEmotion(Emotion e, uint32_t duration_ms, float rate) {
 }
 
 static void noteInteraction() { g_last_interaction_ms = millis(); }
+
+// Klok-scherm openen; valt na CLOCK_SHOW_MS vanzelf terug naar het gezicht.
+static void openClock() {
+  g_mode            = AppMode::CLOCK;
+  g_clock_opened_ms = millis();
+}
 
 // Laatst gelezen AXP2101-status. Wordt elke 1.5 s ververst door
 // tickPowerEvents(); loop() en het batterij-scherm lezen deze cache i.p.v.
@@ -323,10 +363,10 @@ static void renderSettings() {
 // de menselijke naam van de taal (i18n::name). De actieve taal krijgt een
 // lichtere achtergrond + accent-rand. Tap selecteert + persisten.
 static constexpr int16_t LANG_TILE_W        = 280;
-static constexpr int16_t LANG_TILE_H        = 60;
+static constexpr int16_t LANG_TILE_H        = 56;   // 4 talen passen binnen de cirkel
 static constexpr int16_t LANG_TILE_CX       = LCD_WIDTH / 2;
-static constexpr int16_t LANG_TILE_CY_TOP   = 150;
-static constexpr int16_t LANG_TILE_CY_STEP  = 85;
+static constexpr int16_t LANG_TILE_CY_TOP   = 130;
+static constexpr int16_t LANG_TILE_CY_STEP  = 75;
 
 static void renderLanguageScreen() {
   gfx->fillScreen(0x0000);
@@ -655,8 +695,15 @@ static void handleEyesInput(TouchEvent te) {
   // IMU pickup wordt apart afgehandeld (buiten deze functie) en blijft werken.
   if (emotions.current() == Emotion::ANGRY) return;
 
-  if (te == TouchEvent::SWIPE_LEFT) {
+  // Menu: swipe omlaag die vanaf de bovenrand begint (#5). Een swipe omlaag
+  // midden op het scherm doet niets (bv. per ongeluk tijdens aaien).
+  if (te == TouchEvent::SWIPE_DOWN && touch.swipeStartY() < MENU_SWIPE_TOP_PX) {
     g_mode = AppMode::MENU;
+    return;
+  }
+  // Klok: swipe naar links -- de klok "ligt" rechts van het gezicht (#6).
+  if (te == TouchEvent::SWIPE_LEFT) {
+    openClock();
     return;
   }
 
@@ -682,7 +729,8 @@ static void handleEyesInput(TouchEvent te) {
 }
 
 static void handleMenuInput(TouchEvent te) {
-  if (te == TouchEvent::SWIPE_RIGHT) {
+  // Menu sluiten: swipe omhoog (tegenhanger van het openen, #5) of rechts.
+  if (te == TouchEvent::SWIPE_UP || te == TouchEvent::SWIPE_RIGHT) {
     g_mode = AppMode::EYES;
     return;
   }
@@ -968,6 +1016,7 @@ void setup() {
   // Settings eerst inladen zodat volume/kleur/taal meteen correct zijn.
   settings.begin();
   setGlobalEyeColor(settings.eyeColor());
+  setPupilStyle(settings.pupilStyle());   // voor de eerste presetFor()
   i18n::begin(static_cast<i18n::Lang>(settings.language()));
 
   if (!gfx->begin()) {
@@ -975,7 +1024,9 @@ void setup() {
     while (true) { delay(1000); }
   }
   gfx->setRotation(settings.orientation());
-  panel->setBrightness(180);
+  panel->setBrightness(BRIGHTNESS_NORMAL);
+
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);   // rechterknop -> klok (#6)
 
   eyes.begin();
   eyes.snapTo(presetFor(Emotion::NEUTRAL));
@@ -1070,6 +1121,7 @@ static void tickPowerEvents(uint32_t now) {
 // idle-staat, zoals bij een mens.
 static void tickIdleLook(uint32_t now) {
   if (g_mode != AppMode::EYES) return;
+  if (g_petting) return;   // tijdens aaien volgen de ogen de vinger (#7)
   if (emotions.current() != Emotion::NEUTRAL) return;
 
   static uint32_t last_look_change_ms = 0;
@@ -1094,6 +1146,287 @@ static void tickIdleLook(uint32_t now) {
   // Volgend moment: 1.5 - 5 sec.
   last_look_change_ms = now;
   look_interval_ms    = 1500 + (esp_random() % 3501);
+}
+
+// --- Klok-scherm (#6) -------------------------------------------------------
+
+// Cijfers worden zelf getekend als afgeronde "pil"-segmenten (7-segment met
+// kleine tussenruimtes): strak en rond, in de stijl van de capsule-ogen. Het
+// standaard 5x7-font opgeschaald naar 72x96 px zag er erg blokkerig uit.
+static constexpr int16_t CLOCK_RING_R    = 216;   // straal van de seconde-ring
+static constexpr int16_t CLOCK_TIME_CY   = 200;   // verticaal midden van de cijfers
+static constexpr int16_t CLOCK_DATE_CY   = 312;
+static constexpr int16_t CLOCK_DIGIT_W   = 62;
+static constexpr int16_t CLOCK_DIGIT_H   = 118;
+static constexpr int16_t CLOCK_STROKE    = 11;    // dikte van een segment
+static constexpr int16_t CLOCK_SEG_GAP   = 3;     // ruimte tussen segmenten
+static constexpr int16_t CLOCK_PAIR_GAP  = 14;    // ruimte tussen twee cijfers
+static constexpr int16_t CLOCK_COLON_W   = 34;    // breedte van de ":"-zone
+
+static void drawPill(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t c) {
+  gfx->fillRoundRect(x, y, w, h, (w < h ? w : h) / 2, c);
+}
+
+// 7-segment cijfer met afgeronde segmenten. Bits: a=0 (boven), b=1 (rechtsboven),
+// c=2 (rechtsonder), d=3 (onder), e=4 (linksonder), f=5 (linksboven), g=6 (midden).
+static void drawSegDigit(int16_t x, int16_t y, uint8_t digit, uint16_t col) {
+  static const uint8_t SEGMENTS[10] = {
+    0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F,
+  };
+  constexpr int16_t W = CLOCK_DIGIT_W, H = CLOCK_DIGIT_H;
+  constexpr int16_t T = CLOCK_STROKE,  G = CLOCK_SEG_GAP;
+  constexpr int16_t hx = T + G;                  // horizontale segmenten tussen de verticale
+  constexpr int16_t hw = W - 2 * (T + G);
+  constexpr int16_t vh = H / 2 - G / 2 - G;      // lengte van een verticaal segment
+  const uint8_t m = SEGMENTS[digit % 10];
+
+  if (m & 0x01) drawPill(x + hx,    y,                    hw, T,  col);   // a
+  if (m & 0x02) drawPill(x + W - T, y + G,                T,  vh, col);   // b
+  if (m & 0x04) drawPill(x + W - T, y + H / 2 + G / 2 + 1, T, vh, col);   // c
+  if (m & 0x08) drawPill(x + hx,    y + H - T,            hw, T,  col);   // d
+  if (m & 0x10) drawPill(x,         y + H / 2 + G / 2 + 1, T, vh, col);   // e
+  if (m & 0x20) drawPill(x,         y + G,                T,  vh, col);   // f
+  if (m & 0x40) drawPill(x + hx,    y + H / 2 - T / 2,    hw, T,  col);   // g
+}
+
+static void renderClock() {
+  gfx->fillScreen(0x0000);
+
+  time_t t_now = time(nullptr);
+  struct tm tm_v;
+  localtime_r(&t_now, &tm_v);
+  const uint16_t accent = getGlobalEyeColor();
+  const uint16_t dim    = blend565(accent, 0x0000, 0.80f);   // gedimde oogkleur
+
+  // Seconde-ring: fijne stippen; verstreken seconden in de oogkleur, de rest
+  // als gedimde oogkleur. Elke 5 s een iets grotere stip, de huidige seconde
+  // het grootst.
+  for (int i = 0; i < 60; i++) {
+    const float   a = (i * 6 - 90) * DEG_TO_RAD;   // 0 s bovenaan, met de klok mee
+    const int16_t x = LCD_WIDTH  / 2 + (int16_t)lroundf(cosf(a) * CLOCK_RING_R);
+    const int16_t y = LCD_HEIGHT / 2 + (int16_t)lroundf(sinf(a) * CLOCK_RING_R);
+    int16_t r = (i % 5 == 0) ? 3 : 2;
+    if (i == tm_v.tm_sec) r = 5;
+    gfx->fillCircle(x, y, r, i <= tm_v.tm_sec ? accent : dim);
+  }
+
+  // HH:MM met pil-cijfers, symmetrisch rond het midden.
+  const int16_t total_w = 4 * CLOCK_DIGIT_W + 2 * CLOCK_PAIR_GAP + CLOCK_COLON_W;
+  const int16_t x0      = LCD_WIDTH / 2 - total_w / 2;
+  const int16_t y0      = CLOCK_TIME_CY - CLOCK_DIGIT_H / 2;
+  const int16_t x_min   = x0 + 2 * CLOCK_DIGIT_W + CLOCK_PAIR_GAP + CLOCK_COLON_W;
+  drawSegDigit(x0,                                  y0, tm_v.tm_hour / 10, 0xFFFF);
+  drawSegDigit(x0 + CLOCK_DIGIT_W + CLOCK_PAIR_GAP, y0, tm_v.tm_hour % 10, 0xFFFF);
+  drawSegDigit(x_min,                               y0, tm_v.tm_min  / 10, 0xFFFF);
+  drawSegDigit(x_min + CLOCK_DIGIT_W + CLOCK_PAIR_GAP, y0, tm_v.tm_min % 10, 0xFFFF);
+
+  // Dubbele punt in de oogkleur, "ademt" mee met de seconden.
+  const uint16_t colon = (tm_v.tm_sec % 2 == 0) ? accent : dim;
+  gfx->fillCircle(LCD_WIDTH / 2, y0 + CLOCK_DIGIT_H * 30 / 100, 6, colon);
+  gfx->fillCircle(LCD_WIDTH / 2, y0 + CLOCK_DIGIT_H * 70 / 100, 6, colon);
+
+  // Datum in de gekozen taal, bv. "mardi 15 decembre": klein en rustig grijs.
+  const i18n::T day_key   = static_cast<i18n::T>(static_cast<uint16_t>(i18n::T::DAY_SUN)   + tm_v.tm_wday);
+  const i18n::T month_key = static_cast<i18n::T>(static_cast<uint16_t>(i18n::T::MONTH_JAN) + tm_v.tm_mon);
+  char date[48];
+  snprintf(date, sizeof(date), "%s %d %s",
+           i18n::t(day_key), tm_v.tm_mday, i18n::t(month_key));
+  drawCenteredText(date, CLOCK_DATE_CY, 2, 0x9CD3);
+}
+
+static void handleClockInput(TouchEvent te) {
+  // Terug naar de ogen: swipe naar rechts (tegenhanger van openen) of een tik.
+  if (te == TouchEvent::SWIPE_RIGHT || te == TouchEvent::SINGLE_TAP ||
+      te == TouchEvent::DOUBLE_TAP) {
+    g_mode = AppMode::EYES;
+  }
+}
+
+// Rechterknop (BOOT, GPIO0, actief laag): wisselt tussen klok en ogen (#6).
+static void tickBootButton(uint32_t now) {
+  static bool     stable_high = true;    // HIGH = losgelaten (pull-up)
+  static bool     last_raw    = true;
+  static uint32_t changed_ms  = 0;
+
+  const bool raw = digitalRead(BOOT_BUTTON_PIN) == HIGH;
+  if (raw != last_raw) {
+    last_raw   = raw;
+    changed_ms = now;
+  }
+  if (raw != stable_high && now - changed_ms >= BUTTON_DEBOUNCE_MS) {
+    stable_high = raw;
+    if (!stable_high) {   // net ingedrukt
+      noteInteraction();
+      if (g_mode == AppMode::CLOCK) g_mode = AppMode::EYES;
+      else                          openClock();
+      Serial.printf("[knop] -> %s\n", g_mode == AppMode::CLOCK ? "CLOCK" : "EYES");
+    }
+  }
+}
+
+// --- Aaien (#7) --------------------------------------------------------------
+// Vinger > PET_HOLD_MS op het scherm in EYES = aaien:
+//   - de ogen (pupillen) volgen de vinger;
+//   - afgelegde weg >= PET_HAPPY_PX -> HAPPY, >= PET_LOVE_PX -> LOVE;
+//   - de emotie blijft zolang er geaaid wordt (+ PET_EMOTION_MS na loslaten);
+//   - bij loslaten kijkt Lumo weer recht vooruit.
+// Alleen de weg NA de hold-tijd telt, zodat een trage swipe (bv. omlaag vanaf
+// de bovenrand voor het menu) niet als aai-emotie eindigt.
+static void tickPetting(uint32_t now) {
+  static float   path_px        = 0.0f;
+  static int16_t last_x         = 0;
+  static int16_t last_y         = 0;
+  static bool    emotion_by_pet = false;
+
+  const bool touched = touch.isTouched();
+  const bool allowed = (g_mode == AppMode::EYES);
+
+  if (!touched || !allowed) {
+    if (g_petting) {
+      eyes.setLookTarget(0.0f, 0.0f);
+      // Swipe/tap van dit loslaten hoort bij het aaien, niet bij navigatie.
+      if (!touched && emotion_by_pet) g_suppress_touch_event = true;
+      Serial.printf("[pet] einde (%.0f px)\n", path_px);
+    }
+    g_petting      = false;
+    emotion_by_pet = false;
+    path_px        = 0.0f;
+    return;
+  }
+
+  const int16_t x = touch.touchX();
+  const int16_t y = touch.touchY();
+
+  if (!g_petting) {
+    // touchDownMs() wordt in touch.tick(now) met dezelfde `now` gezet: geen onderloop.
+    if (now - touch.touchDownMs() < PET_HOLD_MS) return;
+    if (emotions.current() == Emotion::ANGRY) return;   // mokken: niet aaibaar
+    g_petting = true;
+    last_x    = x;
+    last_y    = y;
+    Serial.println("[pet] start");
+  }
+
+  const float dx = (float)(x - last_x);
+  const float dy = (float)(y - last_y);
+  path_px += sqrtf(dx * dx + dy * dy);
+  last_x = x;
+  last_y = y;
+
+  // Ogen volgen de vinger: schermpositie -> kijkrichting in [-0.7, 0.7].
+  float lx = (float)(x - LCD_WIDTH  / 2) / (LCD_WIDTH  / 2);
+  float ly = (float)(y - LCD_HEIGHT / 2) / (LCD_HEIGHT / 2);
+  lx = constrain(lx, -1.0f, 1.0f) * PET_LOOK_RANGE;
+  ly = constrain(ly, -1.0f, 1.0f) * PET_LOOK_RANGE;
+  eyes.setLookTarget(lx, ly);
+
+  const Emotion cur = emotions.current();
+  if (path_px >= PET_LOVE_PX) {
+    if (cur != Emotion::LOVE) {
+      Serial.println(">>> LOVE (aaien)");
+      triggerEmotion(Emotion::LOVE, PET_EMOTION_MS, 0.3f);
+      emotion_by_pet = true;
+    }
+  } else if (path_px >= PET_HAPPY_PX) {
+    if (cur != Emotion::HAPPY && cur != Emotion::LOVE) {
+      Serial.println(">>> HAPPY (aaien)");
+      triggerEmotion(Emotion::HAPPY, PET_EMOTION_MS, 0.12f);
+      emotion_by_pet = true;
+    }
+  }
+  // Emotie levend houden zolang er geaaid wordt.
+  if (emotion_by_pet) {
+    g_emotion_start_ms    = millis();
+    g_emotion_duration_ms = PET_EMOTION_MS;
+  }
+}
+
+// --- AMOLED-bescherming (#14) ----------------------------------------------
+//   - dimmen na DIM_AFTER_MS zonder interactie, terug bij de eerste interactie
+//     (touch, knop, pickup, clap, USB-event: alles wat noteInteraction() of
+//     triggerEmotion() aanroept);
+//   - een menu dat MENU_IDLE_RETURN_MS openstaat valt terug naar de ogen
+//     (statische menu's branden het snelst in). De klok gaat al na 5 s terug;
+//   - elke PIXEL_SHIFT_EVERY_MS verschuift de rustpositie van de ogen een paar
+//     pixels (traag glijdend, zie EyeEngine::setBaseOffset).
+static void tickScreenSaver(uint32_t now) {
+  const uint32_t idle = millis() - g_last_interaction_ms;   // verse millis(): geen onderloop
+
+  static bool dimmed = false;
+  const bool want_dim = idle >= DIM_AFTER_MS;
+  if (want_dim != dimmed) {
+    dimmed = want_dim;
+    panel->setBrightness(dimmed ? BRIGHTNESS_DIM : BRIGHTNESS_NORMAL);
+    Serial.printf("[scherm] %s\n", dimmed ? "gedimd" : "normaal");
+  }
+
+  // Klok: altijd na CLOCK_SHOW_MS terug naar het gezicht (#6).
+  if (g_mode == AppMode::CLOCK && millis() - g_clock_opened_ms >= CLOCK_SHOW_MS) {
+    g_mode = AppMode::EYES;
+  }
+
+  if (g_mode != AppMode::EYES && g_mode != AppMode::CLOCK &&
+      idle >= MENU_IDLE_RETURN_MS) {
+    Serial.println("[scherm] menu idle -> ogen");
+    g_mode = AppMode::EYES;   // tijd staat al in de RTC (handleTimeTap)
+  }
+
+  static uint32_t last_shift_ms = 0;
+  if (now - last_shift_ms >= PIXEL_SHIFT_EVERY_MS) {
+    last_shift_ms = now;
+    const int16_t span = PIXEL_SHIFT_MAX_PX * 2 + 1;
+    eyes.setBaseOffset((int16_t)(esp_random() % span) - PIXEL_SHIFT_MAX_PX,
+                       (int16_t)(esp_random() % span) - PIXEL_SHIFT_MAX_PX);
+  }
+}
+
+// Seriële console (115200 baud), regel per commando:
+//   pupil on   -> shiba-ogen (iris-gradient + pupil + glimlicht)
+//   pupil off  -> originele Lumo-capsules
+// Wordt bewaard in NVS. Later ook instelbaar via de Android-app (#10).
+static void tickSerialCommands() {
+  static char    line[32];
+  static uint8_t len = 0;
+  while (Serial.available() > 0) {
+    const char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (len < sizeof(line) - 1) line[len++] = c;
+      continue;
+    }
+    line[len] = '\0';
+    len = 0;
+    if (strcmp(line, "pupil on") == 0 || strcmp(line, "pupil off") == 0) {
+      const bool on = (strcmp(line, "pupil on") == 0);
+      setPupilStyle(on);
+      settings.setPupilStyle(on);
+      emotions.refresh(0.2f);
+      Serial.printf("[pupil] shiba-ogen %s\n", on ? "aan" : "uit");
+    } else if (line[0] != '\0') {
+      Serial.println("[cmd] onbekend; gebruik: pupil on | pupil off");
+    }
+  }
+}
+
+// Render-meting (alleen EYES): gemiddelde en max van render() en flush()
+// in µs, elke 5 s naar serial. Doel uit de spec: render() < 15 ms.
+static void noteRenderTiming(uint32_t render_us, uint32_t flush_us, uint32_t now) {
+  static uint32_t sum_r = 0, sum_f = 0, max_r = 0, max_f = 0, frames = 0;
+  static uint32_t last_log_ms = 0;
+  sum_r += render_us; sum_f += flush_us; frames++;
+  if (render_us > max_r) max_r = render_us;
+  if (flush_us  > max_f) max_f = flush_us;
+  if (now - last_log_ms >= 5000) {
+    if (frames > 0) {
+      Serial.printf("[perf] pupil=%d render gem %lu us max %lu us | flush gem %lu us max %lu us | %lu frames\n",
+                    getPupilStyle(),
+                    (unsigned long)(sum_r / frames), (unsigned long)max_r,
+                    (unsigned long)(sum_f / frames), (unsigned long)max_f,
+                    (unsigned long)frames);
+    }
+    sum_r = sum_f = max_r = max_f = frames = 0;
+    last_log_ms = now;
+  }
 }
 
 // Vingerafdruk (FNV-1a) van alle state die een menu-scherm visueel bepaalt.
@@ -1133,6 +1466,11 @@ static uint32_t menuScreenKey() {
       mix(static_cast<uint32_t>(time(nullptr) / 60));
       break;
     }
+    case AppMode::CLOCK:
+      // Seconde-ring -> elke seconde verversen; accentkleur = oogkleur.
+      mix(static_cast<uint32_t>(time(nullptr)));
+      mix(getGlobalEyeColor());
+      break;
     default:
       break;   // MENU / SETTINGS / LANGUAGE / ORIENTATION: taal + rotatie volstaan
   }
@@ -1147,6 +1485,8 @@ void loop() {
   tickPowerEvents(now);
   tickIdleLook(now);
   settings.tick(now);
+  tickSerialCommands();
+  tickBootButton(now);
 
   // Interactie-activiteit detecteren voor het deep-sleep timeout.
   if (imu.peekEvent() != MotionEvent::NONE || touch.peekEvent() != TouchEvent::NONE ||
@@ -1185,17 +1525,29 @@ void loop() {
     triggerEmotion(Emotion::SURPRISED, SURPRISED_DURATION_MS, 1.0f);
   }
 
+  // Aaien (#7) voor de event-routering: bij loslaten na een aai-emotie
+  // wordt het eventuele swipe-event hieronder ingeslikt.
+  tickPetting(now);
+
   // Touch events routeren op basis van huidige mode.
   const TouchEvent te = touch.peekEvent();
   if (te != TouchEvent::NONE) {
     touch.consumeEvent();
-    switch (g_mode) {
-      case AppMode::EYES:     handleEyesInput(te);         break;
-      case AppMode::MENU:     handleMenuInput(te);         break;
-      case AppMode::SETTINGS: handleSettingsMenuInput(te); break;
-      default:                handleSubscreenInput(te);    break;
+    if (g_suppress_touch_event) {
+      Serial.println("[pet] swipe na aaien genegeerd");
+    } else {
+      switch (g_mode) {
+        case AppMode::EYES:     handleEyesInput(te);         break;
+        case AppMode::MENU:     handleMenuInput(te);         break;
+        case AppMode::SETTINGS: handleSettingsMenuInput(te); break;
+        case AppMode::CLOCK:    handleClockInput(te);        break;
+        default:                handleSubscreenInput(te);    break;
+      }
     }
   }
+  g_suppress_touch_event = false;   // geldt alleen voor de loslaat-frame
+
+  tickScreenSaver(now);
 
   // Live drag in COLOR-mode: hue updaten terwijl vinger over de ring sleept.
   if (g_mode == AppMode::COLOR) {
@@ -1234,8 +1586,11 @@ void loop() {
   static bool     s_menu_drawn    = false;
   if (g_mode == AppMode::EYES) {
     eyes.tick(now);
+    const uint32_t t0 = micros();
     eyes.render();
+    const uint32_t t1 = micros();
     gfx->flush();
+    noteRenderTiming(t1 - t0, micros() - t1, now);
     s_menu_drawn = false;   // bij terugkeer naar een menu altijd hertekenen
   } else {
     const uint32_t key = menuScreenKey();
@@ -1249,6 +1604,7 @@ void loop() {
         case AppMode::TIME:        renderTimeScreen();        break;
         case AppMode::LANGUAGE:    renderLanguageScreen();    break;
         case AppMode::ORIENTATION: renderOrientationScreen(); break;
+        case AppMode::CLOCK:       renderClock();             break;
         case AppMode::EYES:        break;   // hierboven afgehandeld
       }
       gfx->flush();

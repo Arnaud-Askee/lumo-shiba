@@ -27,7 +27,28 @@ constexpr uint32_t BLINK_DURATION_MS = 220;
 // preset-afhankelijke vertical_off (bv SLEEPY zakt iets, HAPPY gaat iets omhoog).
 constexpr int16_t EYE_BASE_Y_OFFSET = -30;
 
+// --- Shiba-ogen (pupil_style) ---------------------------------------------
+constexpr uint16_t PUPIL_COLOR      = 0x2901;   // zeer donker bruin
+constexpr uint16_t IRIS_HIGHLIGHT   = 0xFF96;   // bleekgeel (255,240,180) voor nep-gradient
+constexpr float    PUPIL_BASE_DY    = 8.0f;     // pupil in rust iets onder het midden
+constexpr float    PUPIL_TRAVEL_X   = 18.0f;    // max pupil-verplaatsing binnen het oog
+constexpr float    PUPIL_TRAVEL_Y   = 12.0f;
+constexpr float    HIGHLIGHT_FOLLOW = 0.60f;    // glimlicht volgt pupil voor 60 %
+constexpr float    EYE_LOOK_FACTOR  = 0.50f;    // heel oog beweegt nog maar 50 % mee
+constexpr float    SMILE_ARC_THICKNESS = 0.45f; // dikte lach-boog t.o.v. kapstraal
+
 }  // namespace
+
+// Lineaire menging van twee RGB565-kleuren: t=0 -> a, t=1 -> b.
+uint16_t blend565(uint16_t a, uint16_t b, float t) {
+  t = clampf(t, 0.0f, 1.0f);
+  const int ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
+  const int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
+  const int r = ar + (int)lroundf((br - ar) * t);
+  const int g = ag + (int)lroundf((bg - ag) * t);
+  const int bl = ab + (int)lroundf((bb - ab) * t);
+  return (uint16_t)((r << 11) | (g << 5) | bl);
+}
 
 EyeEngine::EyeEngine(Arduino_GFX* gfx) : _gfx(gfx) {}
 
@@ -89,6 +110,12 @@ void EyeEngine::tick(uint32_t now_ms) {
 
   lerpCurrentToward(_target, alpha);
 
+  // Pixel-shift: heel traag (~ seconden) naar de nieuwe rustpositie glijden,
+  // zodat de verschuiving tegen inbranden niet opvalt.
+  const float shift_a = clampf(0.01f * (dt_ms / 16.67f), 0.0f, 1.0f);
+  _base_x = lerpf(_base_x, (float)_base_target_x, shift_a);
+  _base_y = lerpf(_base_y, (float)_base_target_y, shift_a);
+
   // Knipper-curve: 0..0.5 dichtgaan, 0.5..1 openen.
   // Bij peak komen de oogleden naar elkaar toe tot net voor het midden,
   // zodat er een smalle horizontale stripe (breedte van het oog) zichtbaar
@@ -138,9 +165,67 @@ void EyeEngine::lerpCurrentToward(const EyeParams& t, float a) {
     _current.openness_bot = lerpf(_current.openness_bot, t.openness_bot, a);
   }
 
+  _current.pupil_scale    = lerpf(_current.pupil_scale,    t.pupil_scale,    a);
+  _current.smile          = lerpf(_current.smile,          t.smile,          a);
+
   _current.color_eye   = t.color_eye;
   _current.color_bg    = t.color_bg;
   _current.heart_shape = t.heart_shape;
+  _current.pupil_style = t.pupil_style;
+}
+
+// Iris-details in shiba-stijl, getekend bovenop de iris-capsule en ONDER de
+// oogleden/wenkbrauw (die drawEye() daarna tekent en dus alles netjes afdekken).
+//   1. nep-gradient: 2 lichtere ellipsen, verschoven naar linksboven
+//   2. pupil: donkerbruine ellips, ~58 % van het oog, iets naar onder,
+//      verschuift binnen het oog met de kijkrichting (begrensd)
+//   3. glimlicht: witte ellips linksboven de pupil, volgt de pupil voor 60 %
+void EyeEngine::drawIrisDetails(int16_t cx, int16_t cy, const EyeParams& p) {
+  const float rx = p.radius_x;
+  const float ry = p.radius_y;
+
+  // 1. Nep-gradient. offset + straal <= ~0.9 van het oog -> blijft binnen de iris.
+  _gfx->fillEllipse(cx - (int16_t)lroundf(rx * 0.08f), cy - (int16_t)lroundf(ry * 0.10f),
+                    (int16_t)lroundf(rx * 0.80f), (int16_t)lroundf(ry * 0.80f),
+                    blend565(p.color_eye, IRIS_HIGHLIGHT, 0.18f));
+  _gfx->fillEllipse(cx - (int16_t)lroundf(rx * 0.16f), cy - (int16_t)lroundf(ry * 0.20f),
+                    (int16_t)lroundf(rx * 0.55f), (int16_t)lroundf(ry * 0.55f),
+                    blend565(p.color_eye, IRIS_HIGHLIGHT, 0.35f));
+
+  // 2. Pupil.
+  const float prx = rx * 0.58f * p.pupil_scale;
+  const float pry = ry * 0.58f * p.pupil_scale;
+  if (prx < 3.0f) return;   // pupil (bijna) weg, bv. lach-ogen: ook geen glimlicht
+
+  // Verplaatsing binnen het oog: basis +8 px naar onder, kijkrichting
+  // +-18 px (x) en +-12 px (y). Elliptisch begrensd zodat de pupil-ellips
+  // altijd volledig binnen de iris blijft (2 px marge).
+  const float look_px = p.look_x * PUPIL_TRAVEL_X;
+  const float look_py = p.look_y * PUPIL_TRAVEL_Y;
+  float dx = look_px;
+  float dy = PUPIL_BASE_DY + look_py;
+  const float ax = rx - prx - 2.0f;
+  const float ay = ry - pry - 2.0f;
+  if (ax <= 0.0f || ay <= 0.0f) {
+    dx = 0.0f;
+    dy = 0.0f;
+  } else {
+    const float n = (dx * dx) / (ax * ax) + (dy * dy) / (ay * ay);
+    if (n > 1.0f) {
+      const float s = 1.0f / sqrtf(n);
+      dx *= s;
+      dy *= s;
+    }
+  }
+  _gfx->fillEllipse(cx + (int16_t)lroundf(dx), cy + (int16_t)lroundf(dy),
+                    (int16_t)lroundf(prx), (int16_t)lroundf(pry), PUPIL_COLOR);
+
+  // 3. Glimlicht: vaste plek linksboven de (rust)pupil, beweegt voor 60 %
+  // mee met de pupil-verplaatsing -> diepte-effect.
+  const float hx = -prx * 0.40f + (dx)                 * HIGHLIGHT_FOLLOW;
+  const float hy = PUPIL_BASE_DY - pry * 0.45f + (dy - PUPIL_BASE_DY) * HIGHLIGHT_FOLLOW;
+  _gfx->fillEllipse(cx + (int16_t)lroundf(hx), cy + (int16_t)lroundf(hy),
+                    (int16_t)lroundf(rx * 0.22f), (int16_t)lroundf(ry * 0.22f), 0xFFFF);
 }
 
 void EyeEngine::drawEye(int16_t cx, int16_t cy, const EyeParams& p, bool is_left) {
@@ -174,6 +259,11 @@ void EyeEngine::drawEye(int16_t cx, int16_t cy, const EyeParams& p, bool is_left
   if (r > r_max) r = r_max;   // clampen wanneer radius_x >= radius_y
   _gfx->fillRoundRect(x, y, w, h, r, p.color_eye);
 
+  // Shiba-stijl: gradient + pupil + glimlicht, ONDER oogleden en wenkbrauw.
+  if (p.pupil_style) {
+    drawIrisDetails(cx, cy, p);
+  }
+
   // Oogleden: zwarte rechthoeken die de ovaal van boven/onder afdekken.
   // Bounding box van de ovaal: cy-radius_y .. cy+radius_y, cx-radius_x .. cx+radius_x.
   // +2 marge horizontaal tegen ellipse-stair-stepping aan de rand.
@@ -191,6 +281,22 @@ void EyeEngine::drawEye(int16_t cx, int16_t cy, const EyeParams& p, bool is_left
   const int16_t bot_h = static_cast<int16_t>(lroundf((1.0f - p.openness_bot) * diameter_y));
   if (bot_h > 0) {
     _gfx->fillRect(rect_x, eye_bot - bot_h, rect_w, bot_h, p.color_bg);
+  }
+
+  // Lach-ogen (^ ^): onderlid als boog. Een achtergrond-ellips met dezelfde
+  // vorm als de bovenste kap van de iris, naar onder verschoven, plus een
+  // rechthoek eronder. Wat overblijft is een gelijkmatig dikke iris-boog.
+  // smile=0 -> ellips ligt volledig onder het oog (onzichtbaar).
+  if (p.smile > 0.01f) {
+    const int16_t cap_r  = (p.radius_y > p.radius_x) ? p.radius_x : p.radius_y;
+    const int16_t cap_cy = eye_top + cap_r;               // middelpunt bovenste kap
+    const float   hidden = (float)(eye_bot + cap_r - cap_cy);  // ellips-top op oogbodem
+    const float   arc    = SMILE_ARC_THICKNESS * cap_r;   // dikte van de boog
+    const int16_t lid_cy = cap_cy + (int16_t)lroundf(hidden * (1.0f - p.smile) + arc * p.smile);
+    _gfx->fillEllipse(cx, lid_cy, cap_r + 3, cap_r, p.color_bg);
+    if (eye_bot + 2 > lid_cy) {
+      _gfx->fillRect(rect_x, lid_cy, rect_w, eye_bot + 2 - lid_cy, p.color_bg);
+    }
   }
 
   // Schuine wenkbrauw: zwarte driehoek die diagonaal over de bovenkant valt.
@@ -237,12 +343,18 @@ void EyeEngine::render() {
 
   // Kijkrichting: beide ogen als geheel verschuiven in de look-richting.
   // Zonder pupillen is dit de beste manier om "kijken naar X" te tonen.
-  const int16_t look_dx = (int16_t)lroundf(_current.look_x * 32.0f);
-  const int16_t look_dy = (int16_t)lroundf(_current.look_y * 20.0f);
+  // Met pupillen (shiba-stijl) doet de pupil het meeste werk en beweegt het
+  // oog zelf nog maar voor 50 % mee. Harten (LOVE) blijven zoals vroeger.
+  const float look_factor =
+      (_current.pupil_style && !_current.heart_shape) ? EYE_LOOK_FACTOR : 1.0f;
+  const int16_t look_dx = (int16_t)lroundf(_current.look_x * 32.0f * look_factor);
+  const int16_t look_dy = (int16_t)lroundf(_current.look_y * 20.0f * look_factor);
 
-  const int16_t cx   = _gfx->width()  / 2 + shake_dx + look_dx;
+  const int16_t base_dx = (int16_t)lroundf(_base_x);
+  const int16_t base_dy = (int16_t)lroundf(_base_y);
+  const int16_t cx   = _gfx->width()  / 2 + shake_dx + look_dx + base_dx;
   const int16_t cy   = _gfx->height() / 2 + EYE_BASE_Y_OFFSET
-                       + _current.vertical_off + shake_dy + look_dy;
+                       + _current.vertical_off + shake_dy + look_dy + base_dy;
   const int16_t half = _current.eye_spacing / 2;
 
   drawEye(cx - half, cy, _current, /*is_left=*/true);

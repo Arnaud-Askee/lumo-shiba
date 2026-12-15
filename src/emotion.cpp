@@ -1,9 +1,21 @@
 #include "emotion.h"
+#include <math.h>
 
 namespace {
 
 // Globale eye-kleur; aanpasbaar door de color picker.
 uint16_t g_eye_color = LUMO_ORANGE;
+
+// Shiba-ogen (pupil + glimlicht) aan/uit; uit = originele Lumo-capsules.
+bool g_pupil_style = true;
+
+// Shiba-geometrie: NEUTRAL gaat van 45x65 / spacing 170 naar 60x72 / 200.
+// Alle andere presets schalen in dezelfde verhoudingen mee.
+constexpr float SHIBA_SCALE_RX      = 60.0f / 45.0f;
+constexpr float SHIBA_SCALE_RY      = 72.0f / 65.0f;
+constexpr float SHIBA_SCALE_SPACING = 200.0f / 170.0f;
+
+int16_t scaled(int16_t v, float f) { return (int16_t)lroundf(v * f); }
 
 // Gedeelde "neutrale" basis voor ovaal-ogen zonder pupil.
 EyeParams baseNeutral() {
@@ -20,6 +32,8 @@ EyeParams baseNeutral() {
 
 void     setGlobalEyeColor(uint16_t c) { g_eye_color = c; }
 uint16_t getGlobalEyeColor()           { return g_eye_color; }
+void     setPupilStyle(bool on)        { g_pupil_style = on; }
+bool     getPupilStyle()               { return g_pupil_style; }
 
 const char* emotionName(Emotion e) {
   switch (e) {
@@ -101,6 +115,27 @@ EyeParams presetFor(Emotion e) {
       p.openness_bot = 1.0f;
       p.heart_shape  = true;
       break;
+  }
+
+  // Shiba-stijl: grotere ogen + pupilgrootte per emotie. LOVE (harten) blijft
+  // ongewijzigd; met pupil_style uit blijven alle presets exact de originele.
+  if (g_pupil_style && !p.heart_shape) {
+    p.pupil_style = true;
+    p.radius_x    = scaled(p.radius_x,    SHIBA_SCALE_RX);
+    p.radius_y    = scaled(p.radius_y,    SHIBA_SCALE_RY);
+    p.eye_spacing = scaled(p.eye_spacing, SHIBA_SCALE_SPACING);
+    switch (e) {
+      case Emotion::HAPPY:
+        // Lach-ogen ^ ^: boog-onderlid i.p.v. het rechte onderlid, pupil
+        // krimpt weg. Met grote pupil + glimlicht leek HAPPY op "verrast".
+        p.openness_bot = 1.0f;
+        p.smile        = 1.0f;
+        p.pupil_scale  = 0.0f;
+        break;
+      case Emotion::SURPRISED:
+      case Emotion::SCARED:    p.pupil_scale = 0.75f; break;   // samengeknepen pupil
+      default:                 p.pupil_scale = 1.00f; break;
+    }
   }
   return p;
 }

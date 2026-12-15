@@ -6,6 +6,9 @@
 // Classic orange RGB565 (255, 165, 0).
 static constexpr uint16_t LUMO_ORANGE = 0xFD20;
 
+// Lineaire menging van twee RGB565-kleuren: t=0 -> a, t=1 -> b.
+uint16_t blend565(uint16_t a, uint16_t b, float t);
+
 // Parameters die het uiterlijk van de (ovale, pupil-loze) ogen beschrijven.
 // De EyeEngine lerpt tussen current en target, zodat overgangen vloeiend zijn.
 struct EyeParams {
@@ -36,6 +39,18 @@ struct EyeParams {
 
   // Vervang ovaal door hart-vorm (bv. bij LOVE-emotie bij USB-plug).
   bool     heart_shape   = false;
+
+  // Shiba-stijl: iris met nep-gradient, pupil en glimlicht die binnen het oog
+  // de kijkrichting volgen. false = originele Lumo-capsules (exact als vroeger).
+  bool     pupil_style   = false;
+
+  // Pupilgrootte t.o.v. de basis (58 % van het oog). Wordt gelerpt, zodat
+  // de pupil vloeiend groeit/krimpt bij emotiewissels (HAPPY 1.10, SCARED 0.75).
+  float    pupil_scale   = 1.0f;
+
+  // "Lach-ogen" (^ ^): 0 = geen, 1 = onderlid als boog die het oog van onder
+  // afdekt tot er alleen een iris-boog over is. Gelerpt -> vloeiende overgang.
+  float    smile         = 0.0f;
 
   // Kleuren (RGB565).
   uint16_t color_eye     = LUMO_ORANGE;
@@ -69,6 +84,10 @@ class EyeEngine {
   // vloeiend naar dit punt bewogen.
   void setLookTarget(float x, float y);
 
+  // Pixel-shift tegen AMOLED-inbranden (#14): verschuif de rustpositie van
+  // beide ogen een paar pixels. Glijdt traag naar het nieuwe doel.
+  void setBaseOffset(int16_t dx, int16_t dy) { _base_target_x = dx; _base_target_y = dy; }
+
   // Update animatie-state (doet geen render).
   void tick(uint32_t now_ms);
 
@@ -92,6 +111,10 @@ class EyeEngine {
 
   uint32_t  _last_tick_ms = 0;
 
+  // Pixel-shift (AMOLED): huidige en doel-offset van de rustpositie.
+  float     _base_x = 0.0f, _base_y = 0.0f;
+  int16_t   _base_target_x = 0, _base_target_y = 0;
+
   // Shake state
   int16_t   _shake_amplitude   = 0;
   uint32_t  _shake_start_ms    = 0;
@@ -100,4 +123,5 @@ class EyeEngine {
   void lerpCurrentToward(const EyeParams& t, float alpha);
   void scheduleNextAutoBlink(uint32_t now_ms);
   void drawEye(int16_t cx, int16_t cy, const EyeParams& p, bool is_left);
+  void drawIrisDetails(int16_t cx, int16_t cy, const EyeParams& p);
 };

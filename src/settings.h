@@ -14,17 +14,20 @@ class Settings {
   uint16_t eyeColor() const    { return _eye_color; }
   uint8_t  language() const    { return _language; }
   uint8_t  orientation() const { return _orientation; }
+  bool     pupilStyle() const  { return _pupil_style; }
 
   void setVolume(uint8_t v);
   void setEyeColor(uint16_t c);
   void setLanguage(uint8_t l);
   void setOrientation(uint8_t r);
+  void setPupilStyle(bool on);
 
  private:
   uint8_t  _volume      = 85;
   uint16_t _eye_color   = 0xFD20;   // LUMO_ORANGE
-  uint8_t  _language    = 0;        // 0 = NL, zie i18n::Lang
+  uint8_t  _language    = 3;        // 3 = FR, zie i18n::Lang
   uint8_t  _orientation = 1;        // 0..3; matcht Arduino_GFX setRotation
+  bool     _pupil_style = true;     // shiba-ogen (pupil + glimlicht)
 
   bool     _dirty          = false;
   uint32_t _last_change_ms = 0;

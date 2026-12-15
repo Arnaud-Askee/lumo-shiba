@@ -43,3 +43,8 @@ class EmotionController {
 // Default is oranje (LUMO_ORANGE).
 void     setGlobalEyeColor(uint16_t rgb565);
 uint16_t getGlobalEyeColor();
+
+// Shiba-ogen (iris-gradient + pupil + glimlicht) aan/uit. Uit = de originele
+// Lumo-capsules, exact zoals vroeger. Na wijzigen: EmotionController::refresh().
+void setPupilStyle(bool on);
+bool getPupilStyle();

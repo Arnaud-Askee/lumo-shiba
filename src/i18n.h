@@ -52,14 +52,34 @@ enum class T : uint16_t {
   TIME_DAY,
   TIME_MONTH,
   TIME_YEAR,
+  // Klok-scherm: dagen (index = tm_wday, 0 = zondag) en maanden (tm_mon)
+  DAY_SUN,
+  DAY_MON,
+  DAY_TUE,
+  DAY_WED,
+  DAY_THU,
+  DAY_FRI,
+  DAY_SAT,
+  MONTH_JAN,
+  MONTH_FEB,
+  MONTH_MAR,
+  MONTH_APR,
+  MONTH_MAY,
+  MONTH_JUN,
+  MONTH_JUL,
+  MONTH_AUG,
+  MONTH_SEP,
+  MONTH_OCT,
+  MONTH_NOV,
+  MONTH_DEC,
   COUNT
 };
 
-enum class Lang : uint8_t { NL = 0, EN, ES };
+enum class Lang : uint8_t { NL = 0, EN, ES, FR };
 
 // Totaal aantal geregistreerde talen. Ophogen wanneer er een nieuwe
 // LangTable aan TABLES wordt toegevoegd in i18n.cpp.
-constexpr uint8_t LANG_COUNT = 3;
+constexpr uint8_t LANG_COUNT = 4;
 
 struct LangTable {
   const char* code;    // ISO-achtige korte code, bv. "NL"

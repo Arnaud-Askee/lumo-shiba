@@ -39,6 +39,15 @@ class Touch {
   // Tijdstip van de laatste "touch down" overgang; handig voor idle-detectie.
   uint32_t   lastTouchMs() const { return _last_down_ms; }
 
+  // Tijdstip waarop de huidige (of laatste) aanraking begon. Samen met
+  // isTouched(): hoe lang ligt de vinger er al (bv. aaien, #7).
+  uint32_t   touchDownMs() const { return _down_ms; }
+
+  // Startpunt van de laatst gedetecteerde swipe (canvas-coords). Zinvol
+  // direct na een SWIPE_* event, bv. 'swipe omlaag vanaf de bovenrand' (#5).
+  int16_t    swipeStartX() const { return _swipe_start_x; }
+  int16_t    swipeStartY() const { return _swipe_start_y; }
+
   // Live touch-state: vraag continu uit in de render-loop voor drag-gestures
   // (zoals een color-picker ring die tijdens slepen live de kleur update).
   bool    isTouched() const { return _prev_touched; }
@@ -62,6 +71,8 @@ class Touch {
   int16_t    _down_y        = 0;
   int16_t    _last_x        = 0;
   int16_t    _last_y        = 0;
+  int16_t    _swipe_start_x = 0;
+  int16_t    _swipe_start_y = 0;
 
   uint32_t   _first_tap_ms  = 0;
   uint32_t   _double_tap_window_ms = 350;

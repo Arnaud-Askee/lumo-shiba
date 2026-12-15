@@ -94,6 +94,12 @@ void Touch::tick(uint32_t now_ms) {
         dur <= MAX_SWIPE_DURATION_MS &&
         (adx >= MIN_SWIPE_PX || ady >= MIN_SWIPE_PX);
 
+    if (swipe_candidate) {
+      // Onthoud waar de swipe begon (voor bv. "swipe omlaag vanaf de rand").
+      _swipe_start_x = _down_x;
+      _swipe_start_y = _down_y;
+    }
+
     if (swipe_candidate && adx > ady && adx > 2 * ady) {
       _pending_event = (dx < 0) ? TouchEvent::SWIPE_LEFT : TouchEvent::SWIPE_RIGHT;
       _tap_state     = TapState::IDLE;
