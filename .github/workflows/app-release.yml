@@ -1,0 +1,81 @@
+name: Build & Release APK (appli Lumo)
+
+# Un tag "app-vX.Y.Z" construit l'APK de l'appli Android (dossier app/) et le
+# publie dans une release GitHub. Les tags du firmware ne déclenchent rien ici.
+on:
+  push:
+    tags:
+      - 'app-v*'
+  workflow_dispatch:   # lancement manuel depuis l'onglet Actions
+
+permissions:
+  contents: write  # nécessaire pour créer une release GitHub
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Tests
+        run: flutter test
+
+      - name: Build APK release
+        run: flutter build apk --release
+        env:
+          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=512m"
+
+      - name: Rename and verify APK
+        run: |
+          SRC=build/app/outputs/flutter-apk/app-release.apk
+          DST=build/app/outputs/flutter-apk/lumo.apk
+          if [ ! -f "$SRC" ]; then
+            echo "APK introuvable : le build a échoué."
+            exit 1
+          fi
+          mv "$SRC" "$DST"
+          echo "APK prêt : $(du -h $DST | cut -f1)"
+
+      - name: Upload artifact (lancement manuel)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumo-apk
+          path: app/build/app/outputs/flutter-apk/lumo.apk
+
+      - name: Create GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Appli Lumo ${{ github.ref_name }}"
+          body: |
+            ## Nouveautés
+            _Décris ici les changements de cette version._
+
+            ## Installation
+            1. Télécharge `lumo.apk` ci-dessous
+            2. Ouvre-le depuis ton téléphone
+            3. Si bloqué : Paramètres → Sécurité → **Installer des applis inconnues**
+
+            Firmware compatible : service BLE « Lumo » (INFO, SETTINGS, TIME, WEATHER).
+          files: app/build/app/outputs/flutter-apk/lumo.apk
