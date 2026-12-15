@@ -26,6 +26,10 @@ Status   g_status{};
 Weather  g_weather{};
 volatile uint32_t g_version     = 0;
 volatile bool     g_want_portal = false;
+volatile bool     g_radio_wanted  = false;
+volatile bool     g_radio_granted = false;
+volatile bool     g_radio_portal  = false;
+constexpr uint32_t RADIO_WAIT_MS = 60 * 1000;   // max wachten op BLE-uit
 volatile bool     g_stop_portal = false;
 volatile bool     g_want_sync   = false;
 volatile bool     g_rtc_pending = false;
@@ -311,20 +315,63 @@ void runPortal() {
   Serial.println("[net] portaal gesloten");
 }
 
+// Vraagt de radio aan loop() (die zet BLE uit). false = niet gekregen.
+bool acquireRadio(bool portal) {
+  g_radio_portal  = portal;
+  g_radio_granted = false;
+  g_radio_wanted  = true;
+  const uint32_t t0 = millis();
+  while (!g_radio_granted) {
+    if (millis() - t0 > RADIO_WAIT_MS) {
+      g_radio_wanted = false;
+      Serial.println("[net] radio niet vrij (app verbonden) -- later opnieuw");
+      return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  return true;
+}
+
+void releaseRadio() {
+  g_radio_wanted  = false;
+  g_radio_granted = false;
+}
+
+// Telefoon als gateway (#10): BLE staat altijd aan en Wi-Fi past daar niet
+// naast in het interne RAM. Dus geen automatische sync meer: alleen op verzoek
+// (portaal, "wifi sync"). Daarna herstart Lumo om BLE schoon terug te krijgen
+// (na Wi-Fi is het interne RAM te gefragmenteerd voor een BLE-herstart).
+constexpr bool AUTO_SYNC = false;
+
+void restartAfterWifi() {
+  Serial.println("[net] Wi-Fi klaar -- herstart om Bluetooth terug te krijgen");
+  vTaskDelay(pdMS_TO_TICKS(1500));
+  ESP.restart();
+}
+
 void task(void*) {
   uint32_t next_sync = millis() + FIRST_SYNC_DELAY_MS;
   for (;;) {
     if (g_want_portal) {
       g_want_portal = false;
-      runPortal();
+      if (acquireRadio(true)) {
+        runPortal();
+        if (g_want_sync && acquireRadio(false)) syncOnce();   // net ingesteld
+        restartAfterWifi();
+      }
       continue;
     }
-    const bool due = (int32_t)(millis() - next_sync) >= 0;
+    const bool due = AUTO_SYNC && (int32_t)(millis() - next_sync) >= 0;
     if (g_ssid.isEmpty()) {
       g_want_sync = false;
     } else if (due || g_want_sync) {
       g_want_sync = false;
-      next_sync = millis() + (syncOnce() ? SYNC_EVERY_MS : RETRY_MS);
+      if (acquireRadio(false)) {
+        next_sync = millis() + (syncOnce() ? SYNC_EVERY_MS : RETRY_MS);
+        restartAfterWifi();
+      } else {
+        next_sync = millis() + RETRY_MS;
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(200));
   }
@@ -360,9 +407,25 @@ Weather weather() {
 
 uint32_t version() { return g_version; }
 
+void setWeatherFromApp(const Weather& w, const char* city) {
+  const time_t now = time(nullptr);
+  locked([&] {
+    g_weather = w;
+    g_weather.updated = now;
+    if (city && city[0]) strlcpy(g_status.city, city, sizeof(g_status.city));
+    g_status.last_ok   = true;
+    g_status.last_sync = now;
+  });
+  Serial.printf("[net] weer van de app: %.1f C (min %.1f max %.1f) code %d\n",
+                w.temp, w.tmin, w.tmax, w.code);
+}
+
 void startPortal() { g_stop_portal = false; g_want_portal = true; }
 void stopPortal()  { g_want_portal = false; g_stop_portal = true; }
 void requestSync() { g_want_sync = true; }
+bool radioWanted()  { return g_radio_wanted; }
+bool portalWanted() { return g_radio_wanted && g_radio_portal; }
+void grantRadio()   { g_radio_granted = true; }
 
 bool takeRtcSavePending() {
   if (!g_rtc_pending) return false;

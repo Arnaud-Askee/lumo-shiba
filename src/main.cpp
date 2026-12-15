@@ -34,6 +34,8 @@
 #include "touch.h"
 #include "voice.h"
 #include "lumo_sr.h"
+#include "ble.h"
+#include <ArduinoJson.h>
 
 // Display-rotatie leeft in settings.orientation() (NVS-persistent, default 1)
 // en wordt via applyOrientation() op zowel canvas als touch toegepast.
@@ -75,7 +77,6 @@ static constexpr uint8_t  BOOT_BUTTON_PIN       = 0;
 static constexpr uint32_t BUTTON_DEBOUNCE_MS    = 30;
 
 // AMOLED-bescherming (#14).
-static constexpr uint8_t  BRIGHTNESS_NORMAL     = 180;
 static constexpr uint8_t  BRIGHTNESS_DIM        = 40;
 static constexpr uint32_t DIM_AFTER_MS          = 2 * 60 * 1000;   // dimmen na 2 min idle
 static constexpr uint32_t MODULE_IDLE_RETURN_MS = 10 * 1000;       // elk module -> ogen na 10 s
@@ -1033,10 +1034,161 @@ static void handleSubscreenInput(TouchEvent te) {
 
 // --- Setup / loop ---------------------------------------------------------
 
+// --- Bluetooth: Android-app (#10) ---------------------------------------------
+// INFO en SETTINGS worden als JSON aangeboden; wijzigingen van de app worden
+// hier in loop() toegepast (I2C/scherm/NVS niet vanuit de BLE-task).
+static String settingsJson() {
+  JsonDocument d;
+  d["eye_color"]   = settings.eyeColor();
+  d["volume"]      = settings.volume();
+  d["lang"]        = i18n::code(static_cast<i18n::Lang>(settings.language()));
+  d["orientation"] = settings.orientation();
+  d["brightness"]  = settings.brightness();
+  String out;
+  serializeJson(d, out);
+  return out;
+}
+
+static String infoJson() {
+  JsonDocument d;
+  d["fw"] = __DATE__ " " __TIME__;
+  if (g_power.valid) {
+    d["battery"]  = g_power.percent;
+    d["charging"] = g_power.is_charging;
+    d["usb"]      = g_power.vbus_present;
+  }
+  d["photos"] = photos::count();
+  const net::Status ns = net::status();
+  d["wifi"]   = ns.ssid;
+  d["voice"]  = voice::running();
+  String out;
+  serializeJson(d, out);
+  return out;
+}
+
+static void applySettingsJson(const String& json) {
+  JsonDocument d;
+  if (deserializeJson(d, json)) {
+    Serial.println("[ble] SETTINGS: ongeldige JSON");
+    return;
+  }
+  if (d["eye_color"].is<int>()) {
+    const uint16_t c = (uint16_t)d["eye_color"].as<int>();
+    setGlobalEyeColor(c);
+    settings.setEyeColor(c);
+    emotions.refresh(1.0f);
+  }
+  if (d["volume"].is<int>()) {
+    audio.setVolume((uint8_t)constrain(d["volume"].as<int>(), 0, 100));
+  }
+  if (d["lang"].is<const char*>()) {
+    const char* code = d["lang"];
+    for (uint8_t i = 0; i < i18n::LANG_COUNT; i++) {
+      if (strcmp(code, i18n::code(static_cast<i18n::Lang>(i))) == 0) {
+        i18n::setLanguage(static_cast<i18n::Lang>(i));
+        settings.setLanguage(i);
+      }
+    }
+  }
+  if (d["orientation"].is<int>()) {
+    const uint8_t r = (uint8_t)(d["orientation"].as<int>() & 0x03);
+    if (r != settings.orientation()) {
+      settings.setOrientation(r);
+      applyOrientation(r);
+      eyes.invalidate();
+    }
+  }
+  if (d["brightness"].is<int>()) {
+    settings.setBrightness((uint8_t)constrain(d["brightness"].as<int>(), 20, 255));
+  }
+  noteInteraction();
+  Serial.println("[ble] instellingen van de app toegepast");
+}
+
+// Laatst gepubliceerde SETTINGS. Bewust geen functie-lokale static: de
+// thread-safe init daarvan (__cxa_guard_acquire) gaf hier een abort().
+static String g_ble_last_settings;
+
+static void tickBle(uint32_t now) {
+  // Radio-arbitrage (#10): Wi-Fi-sync/portaal en BLE passen niet tegelijk in
+  // het interne RAM. Een sync wacht tot de app los is; het portaal niet.
+  if (net::radioWanted()) {
+    if (ble::active() && (!ble::connected() || net::portalWanted())) ble::end();
+    if (!ble::active()) net::grantRadio();
+    return;
+  }
+  if (!ble::active()) {
+    // BLE heeft ~100 KB aaneengesloten intern RAM nodig. Na een Wi-Fi-sync
+    // is dat er niet altijd (fragmentatie): dan niet starten -- een
+    // mislukte init hangt de loop op. Om de 10 s opnieuw kijken.
+    static uint32_t last_try = 0;
+    if (now - last_try < 10000) return;
+    last_try = now;
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 100 * 1024) return;
+    ble::begin();
+    g_ble_last_settings = "";    // nieuwe characteristic: opnieuw vullen
+    return;
+  }
+
+  String json;
+  if (ble::takeSettings(json)) applySettingsJson(json);
+
+  if (ble::takeWeather(json)) {
+    JsonDocument d;
+    if (!deserializeJson(d, json) && d["temp"].is<float>()) {
+      net::Weather w{};
+      w.valid  = true;
+      w.temp   = d["temp"];
+      w.tmin   = d["tmin"] | w.temp;
+      w.tmax   = d["tmax"] | w.temp;
+      w.code   = d["code"] | 0;
+      w.is_day = d["is_day"] | true;
+      net::setWeatherFromApp(w, d["city"] | "");
+    }
+  }
+
+  uint32_t t;
+  if (ble::takeTime(t) && t > 1600000000UL) {
+    struct timeval tv = {(time_t)t, 0};
+    settimeofday(&tv, nullptr);
+    clock_rtc.saveSystemTimeToRtc();
+    Serial.println("[ble] tijd gezet door de app");
+  }
+
+  // Elke 500 ms: SETTINGS bijwerken (notify bij wijziging, ook via de
+  // menu's op het scherm) en INFO verversen.
+  static uint32_t last_ms = 0;
+  if (now - last_ms < 500) return;
+  last_ms = now;
+  const String js = settingsJson();
+  if (js != g_ble_last_settings) {
+    g_ble_last_settings = js;
+    ble::publishSettings(js);
+  }
+  ble::publishInfo(infoJson());
+}
+
+// Diagnose interne RAM tijdens het opstarten (serieel: "mem").
+static uint32_t g_mem_boot = 0, g_mem_pre_ble = 0, g_mem_post_ble = 0;
+
+static void printMem() {
+  Serial.printf("[mem] intern: boot %lu, voor BLE %lu, na BLE %lu, nu %u (grootste blok %u) | psram vrij %u\n",
+                (unsigned long)g_mem_boot, (unsigned long)g_mem_pre_ble,
+                (unsigned long)g_mem_post_ble,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
 void setup() {
   Serial.begin(115200);
+  g_mem_boot = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   delay(200);
   Serial.println("Lumo boot");
+  // Interne RAM is krap met ESP-SR + Wi-Fi + BLE: gewone malloc() vanaf 64
+  // bytes naar de PSRAM (8 MB). Drivers die interne/DMA-RAM nodig hebben
+  // vragen die expliciet aan met heap_caps_malloc() en blijven intern.
+  heap_caps_malloc_extmem_enable(64);
 
   // Waveshare's demo doet PA_EN HIGH als allereerste, ver voor Wire.begin.
   // We repliceren dat hier exact voor de audio-hardware-test.
@@ -1056,7 +1208,7 @@ void setup() {
     while (true) { delay(1000); }
   }
   gfx->setRotation(settings.orientation());
-  panel->setBrightness(BRIGHTNESS_NORMAL);
+  panel->setBrightness(settings.brightness());
 
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);   // rechterknop -> klok (#6)
 
@@ -1078,6 +1230,9 @@ void setup() {
   if (!clock_rtc.begin())  Serial.println("doorgaan zonder RTC");
   photos::begin();
   net::begin();
+  g_mem_pre_ble = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  ble::begin();            // Android-app (#10); gaat uit tijdens Wi-Fi-syncs
+  g_mem_post_ble = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 
   // Als er na RTC-init nog geen plausibele tijd is, zet een werkbare default.
   {
@@ -1906,12 +2061,19 @@ static void tickPetting(uint32_t now) {
 static void tickScreenSaver(uint32_t now) {
   const uint32_t idle = millis() - g_last_interaction_ms;   // verse millis(): geen onderloop
 
-  static bool dimmed = false;
+  // Helderheid = instelling (app, #10), of gedimd na DIM_AFTER_MS.
+  static bool    dimmed  = false;
+  static uint8_t applied = 0;
   const bool want_dim = idle >= DIM_AFTER_MS;
   if (want_dim != dimmed) {
     dimmed = want_dim;
-    panel->setBrightness(dimmed ? BRIGHTNESS_DIM : BRIGHTNESS_NORMAL);
     Serial.printf("[scherm] %s\n", dimmed ? "gedimd" : "normaal");
+  }
+  const uint8_t b = settings.brightness();
+  const uint8_t target = dimmed ? (b < BRIGHTNESS_DIM ? b : BRIGHTNESS_DIM) : b;
+  if (target != applied) {
+    applied = target;
+    panel->setBrightness(target);
   }
 
   // Uitzondering: het Wi-Fi-portaal; dan staat de gebruiker op zijn telefoon.
@@ -1957,6 +2119,8 @@ static void tickSerialCommands() {
       voice::printStatus();
     } else if (strcmp(line, "rec") == 0) {
       voice::record();
+    } else if (strcmp(line, "mem") == 0) {
+      printMem();
     } else if (strcmp(line, "phon") == 0) {
       Serial.print(lumo_sr_debug_text());
     } else if (strcmp(line, "walk") == 0) {
@@ -2143,6 +2307,7 @@ void loop() {
   }
 
   tickVoice();
+  tickBle(now);
 
   // Clap-detectie: iemand klapt naast Lumo -> SURPRISED.
   if (audio.clapPending()) {

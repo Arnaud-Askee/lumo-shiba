@@ -84,6 +84,7 @@ const char* command_name(int id) {
 
 volatile int8_t g_pending = (int8_t)Command::NONE;
 volatile bool   g_running = false;
+volatile int    g_start_err = 0;   // laatste lumo_sr_start-fout (diagnose)
 
 constexpr int32_t VOICE_GAIN = 4;   // +12 dB
 
@@ -145,6 +146,7 @@ void initTask(void*) {
     g_running = true;
     Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade)");
   } else {
+    g_start_err = (int)err;
     Serial.printf("[voice] ESP-SR start faalde (%d) -- alleen klap-detectie. "
                   "Model geflasht? pio run -t uploadmodel\n", (int)err);
     audio.startClapTask();
@@ -172,7 +174,7 @@ void printStatus() {
   if (g_running) lumo_sr_get_stats(&st);
   Serial.printf("[voice] %s | zinnen %lu (g2p fout %lu) | feeds %lu fetches %lu | "
                 "timeouts %lu detecties %lu | in L %d R %d -> AFE uit %d | vad %lu | rb %.2f | intern %u\n",
-                g_running ? "actief" : "UIT", (unsigned long)st.phrases, (unsigned long)st.g2p_failed,
+                g_running ? "actief" : (g_start_err ? "FOUT" : "UIT"), (unsigned long)st.phrases, (unsigned long)st.g2p_failed,
                 (unsigned long)st.feeds, (unsigned long)st.fetches, (unsigned long)st.timeouts,
                 (unsigned long)st.detections, g_peak_l, g_peak_r, st.out_peak,
                 (unsigned long)st.vad_speech, st.ringbuf_free,

@@ -59,8 +59,19 @@ void startPortal();   // configuratie-portaal openen (vanuit het Wi-Fi-scherm)
 void stopPortal();
 void requestSync();   // zo snel mogelijk syncen (bv. "wifi sync" via serial)
 
+// Radio-arbitrage met BLE (intern RAM): de net-task vraagt de radio aan
+// voor een sync of het portaal; loop() zet BLE uit en geeft hem dan vrij.
+// portalWanted(): de gebruiker vroeg het portaal (dan ook bij een
+// verbonden app de radio afstaan).
+bool radioWanted();
+bool portalWanted();
+void grantRadio();
+
 // true (een keer) als de systeemtijd net via NTP gezet is: main schrijft
 // dan de RTC.
 bool takeRtcSavePending();
+
+// Telefoon als gateway (#10): het weer (en de plaats) komt van de app via BLE.
+void setWeatherFromApp(const Weather& w, const char* city);
 
 }  // namespace net

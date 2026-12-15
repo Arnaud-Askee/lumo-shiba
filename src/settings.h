@@ -15,12 +15,14 @@ class Settings {
   uint8_t  language() const    { return _language; }
   uint8_t  orientation() const { return _orientation; }
   bool     pupilStyle() const  { return _pupil_style; }
+  uint8_t  brightness() const  { return _brightness; }
 
   void setVolume(uint8_t v);
   void setEyeColor(uint16_t c);
   void setLanguage(uint8_t l);
   void setOrientation(uint8_t r);
   void setPupilStyle(bool on);
+  void setBrightness(uint8_t b);         // 20..255 (#10, via de app)
 
  private:
   uint8_t  _volume      = 85;
@@ -28,6 +30,7 @@ class Settings {
   uint8_t  _language    = 3;        // 3 = FR, zie i18n::Lang
   uint8_t  _orientation = 1;        // 0..3; matcht Arduino_GFX setRotation
   bool     _pupil_style = true;     // shiba-ogen (pupil + glimlicht)
+  uint8_t  _brightness  = 180;      // AMOLED-helderheid buiten dimmen
 
   bool     _dirty          = false;
   uint32_t _last_change_ms = 0;
