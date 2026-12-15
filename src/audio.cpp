@@ -168,6 +168,16 @@ void micTask(void* /*arg*/) {
   }
 }
 
+// Bij een mislukte init blijft de task bestaan i.p.v. zichzelf te verwijderen:
+// playScream() stuurt anders een notify naar een verwijderde task (undefined
+// behaviour / crash bij de eerste pickup). Hier slikken we die notifies in.
+[[noreturn]] void drainNotificationsForever() {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    scream_pending = false;
+  }
+}
+
 void screamTask(void* /*arg*/) {
   // I2S + ES8311 init binnen de task zelf op core 1 (zoals Waveshare doet).
   i2s.setPins(I2S_BCK, I2S_WS, I2S_DOUT, I2S_DIN, I2S_MCK);
@@ -176,8 +186,7 @@ void screamTask(void* /*arg*/) {
                  I2S_SLOT_MODE_STEREO,
                  I2S_STD_SLOT_BOTH)) {
     Serial.println("[audio] I2S begin faalde in task");
-    vTaskDelete(nullptr);
-    return;
+    drainNotificationsForever();
   }
   // Ook RX-pad configureren zodat we mic-samples kunnen inlezen via readBytes.
   if (!i2s.configureRX(SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT,
@@ -187,8 +196,7 @@ void screamTask(void* /*arg*/) {
   Wire.begin(IIC_SDA, IIC_SCL);
   if (es8311_codec_init_internal(audio.getVolume()) != ESP_OK) {
     Serial.println("[audio] ES8311 init faalde in task");
-    vTaskDelete(nullptr);
-    return;
+    drainNotificationsForever();
   }
   // ES7210 = aparte ADC voor het on-board mic-array (zie schematic). Faalt deze
   // init, dan werkt clap-detectie niet, maar speaker-output via ES8311 blijft
@@ -205,7 +213,8 @@ void screamTask(void* /*arg*/) {
 
     // Speel het embedded PCM-sample in een grote write. i2s.write blokkeert
     // tot de buffer klaar is, dus deze task zit vast totdat de scream voorbij
-    // is -- prima, andere cores blijven renderen.
+    // is. Let op: loop() draait standaard OOK op core 1; het renderen loopt
+    // door omdat i2s.write() blokkeert op DMA (task slaapt), niet busy-waits.
     i2s.write((uint8_t*)scream_pcm, scream_pcm_len);
 
     scream_pending = false;

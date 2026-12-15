@@ -74,7 +74,9 @@ void EyeEngine::scheduleNextAutoBlink(uint32_t now_ms) {
 }
 
 void EyeEngine::tick(uint32_t now_ms) {
-  if (_auto_blink && !_blink_active && now_ms >= _next_autoblink_ms) {
+  // Signed verschil: rollover-safe, en de deadline wordt na elke blink
+  // opnieuw gepland zodat hij nooit ver in het verleden ligt.
+  if (_auto_blink && !_blink_active && (int32_t)(now_ms - _next_autoblink_ms) >= 0) {
     blink();
   }
 

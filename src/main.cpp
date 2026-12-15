@@ -1,7 +1,7 @@
 // Lumo - hoofdloop met emotie + menu-UI.
 // Mode-switching:
 //   - Swipe links in EYES -> MENU (4 knoppen)
-//   - Tap op knop in MENU -> BATTERY / VOLUME / COLOR / TIME (placeholders)
+//   - Tap op knop in MENU -> BATTERY / VOLUME / COLOR / SETTINGS
 //   - Tap of swipe rechts in sub-scherm -> terug naar MENU
 //   - Swipe rechts in MENU -> terug naar EYES
 
@@ -114,18 +114,27 @@ static bool pointInButton(const TouchPoint& p, const MenuButton& b) {
 
 // --- Emotion timeouts -----------------------------------------------------
 
-static uint32_t g_emotion_until = 0;
+// Start + duur i.p.v. een absolute deadline: `now - start >= duur` blijft
+// correct wanneer millis() na ~49,7 dagen overloopt.
+static uint32_t g_emotion_start_ms    = 0;
+static uint32_t g_emotion_duration_ms = 0;
 
 // Forward declaration (definitie staat verderop in het bestand).
 static void drawCenteredText(const char* text, int16_t cy, uint8_t text_size, uint16_t color);
 
 static void triggerEmotion(Emotion e, uint32_t duration_ms, float rate) {
   emotions.setEmotion(e, rate);
-  g_emotion_until = millis() + duration_ms;
+  g_emotion_start_ms    = millis();
+  g_emotion_duration_ms = duration_ms;
   g_last_interaction_ms = millis();   // elke emotie-trigger telt als activiteit
 }
 
 static void noteInteraction() { g_last_interaction_ms = millis(); }
+
+// Laatst gelezen AXP2101-status. Wordt elke 1.5 s ververst door
+// tickPowerEvents(); loop() en het batterij-scherm lezen deze cache i.p.v.
+// per frame 4 I2C-transacties te doen op de met touch/IMU gedeelde bus.
+static PowerStatus g_power{};
 
 static void goToDeepSleep() {
   Serial.println("[sleep] naar diepe slaap; wake op touch (GPIO11)");
@@ -294,12 +303,6 @@ static void renderMenu() {
   gfx->print(hint);
 }
 
-static void renderPlaceholder(const char* title) {
-  gfx->fillScreen(0x0000);
-  drawCenteredText(title, 180, 5, 0xFFFF);
-  drawCenteredText("tik om terug", 320, 2, 0x8410);
-}
-
 static void renderSettings() {
   gfx->fillScreen(0x0000);
   drawCenteredText(i18n::t(i18n::T::TITLE_SETTINGS), 60, 3, 0xFFFF);
@@ -441,7 +444,7 @@ static bool handleOrientationTap(const TouchPoint& p) {
 static void renderBattery() {
   gfx->fillScreen(0x0000);
 
-  const PowerStatus s = power_mgr.read();
+  const PowerStatus& s = g_power;
 
   drawCenteredText(i18n::t(i18n::T::TITLE_BATTERY), 75, 3, 0xFFFF);
 
@@ -861,8 +864,19 @@ static bool handleTimeTap(const TouchPoint& p) {
     g_edit_field = (uint8_t)((g_edit_field + 1) % FIELD_COUNT);
     return true;
   }
-  if (pointInRect(p, MINUS_BUTTON)) { bumpCurrentField(-1); return true; }
-  if (pointInRect(p, PLUS_BUTTON))  { bumpCurrentField(+1); return true; }
+  // Direct naar de RTC schrijven: het scherm kan ook via een tap, pickup,
+  // clap of USB-event verlaten worden, niet alleen via swipe. Zonder deze
+  // write ging de ingestelde tijd dan bij de volgende reboot/wake verloren.
+  if (pointInRect(p, MINUS_BUTTON)) {
+    bumpCurrentField(-1);
+    clock_rtc.saveSystemTimeToRtc();
+    return true;
+  }
+  if (pointInRect(p, PLUS_BUTTON)) {
+    bumpCurrentField(+1);
+    clock_rtc.saveSystemTimeToRtc();
+    return true;
+  }
   return false;
 }
 
@@ -1008,14 +1022,15 @@ static bool g_battery_low = false;
 // Power-events: USB unplug -> SCARED, USB plug -> LOVE (hartjes), en
 // permanent SLEEPY zolang de accu onder BATTERY_LOW_PERCENT zit.
 static void tickPowerEvents(uint32_t now) {
-  static uint32_t next_poll        = 0;
+  static uint32_t last_poll_ms     = 0;
   static bool     initialized      = false;
   static bool     was_vbus_present = true;
 
-  if (now < next_poll) return;
-  next_poll = now + 1500;   // 1.5s interval
+  if (initialized && now - last_poll_ms < 1500) return;   // 1.5s interval
+  last_poll_ms = now;
 
   const PowerStatus s = power_mgr.read();
+  g_power = s;
   if (!s.valid) return;
 
   if (!initialized) {
@@ -1056,8 +1071,9 @@ static void tickIdleLook(uint32_t now) {
   if (g_mode != AppMode::EYES) return;
   if (emotions.current() != Emotion::NEUTRAL) return;
 
-  static uint32_t next_look_change_ms = 0;
-  if (now < next_look_change_ms) return;
+  static uint32_t last_look_change_ms = 0;
+  static uint32_t look_interval_ms    = 0;
+  if (now - last_look_change_ms < look_interval_ms) return;
 
   // ~40% kans: keer terug naar midden. Anders: random punt.
   const uint32_t roll = esp_random() % 100;
@@ -1075,7 +1091,51 @@ static void tickIdleLook(uint32_t now) {
     eyes.blink();
   }
   // Volgend moment: 1.5 - 5 sec.
-  next_look_change_ms = now + 1500 + (esp_random() % 3501);
+  last_look_change_ms = now;
+  look_interval_ms    = 1500 + (esp_random() % 3501);
+}
+
+// Vingerafdruk (FNV-1a) van alle state die een menu-scherm visueel bepaalt.
+// Verandert de key, dan tekent loop() het scherm opnieuw; anders blijft het
+// laatste frame gewoon op het AMOLED staan. Nieuwe state die een scherm
+// toont? Voeg hem hier toe, anders ververst het scherm niet.
+static uint32_t menuScreenKey() {
+  uint32_t h = 2166136261u;
+  auto mix = [&h](uint32_t v) {
+    for (int i = 0; i < 4; i++) {
+      h ^= (v >> (i * 8)) & 0xFF;
+      h *= 16777619u;
+    }
+  };
+  mix(static_cast<uint32_t>(g_mode));
+  mix(static_cast<uint32_t>(i18n::current()));
+  mix(settings.orientation());
+
+  switch (g_mode) {
+    case AppMode::BATTERY:
+      // Spanning wordt met 2 decimalen getoond -> 10 mV resolutie volstaat.
+      mix(g_power.valid);
+      mix(g_power.percent);
+      mix(g_power.voltage_mv / 10);
+      mix(g_power.is_charging);
+      mix(g_power.vbus_present);
+      break;
+    case AppMode::VOLUME:
+      mix(audio.getVolume());
+      break;
+    case AppMode::COLOR:
+      mix(getGlobalEyeColor());
+      break;
+    case AppMode::TIME: {
+      // Scherm toont hh:mm + datum -> per minuut verversen is genoeg.
+      mix(g_edit_field);
+      mix(static_cast<uint32_t>(time(nullptr) / 60));
+      break;
+    }
+    default:
+      break;   // MENU / SETTINGS / LANGUAGE / ORIENTATION: taal + rotatie volstaan
+  }
+  return h;
 }
 
 void loop() {
@@ -1093,11 +1153,11 @@ void loop() {
     noteInteraction();
   }
 
-  // Deep sleep als er geen USB is, de accu-stand goedwerkend + lang genoeg idle.
-  const PowerStatus ps = power_mgr.read();
-  const bool on_battery = ps.valid && !ps.vbus_present && !ps.is_charging;
-  if (on_battery && g_mode == AppMode::EYES &&
-      now - g_last_interaction_ms > SLEEP_TIMEOUT_MS) {
+  // Deep sleep als er geen USB is en Lumo lang genoeg idle is -- in elke mode,
+  // anders bleef een open menu de accu leegtrekken. Instellingen worden in
+  // goToDeepSleep() geflusht en de tijd staat al in de RTC (zie handleTimeTap).
+  const bool on_battery = g_power.valid && !g_power.vbus_present && !g_power.is_charging;
+  if (on_battery && now - g_last_interaction_ms > SLEEP_TIMEOUT_MS) {
     goToDeepSleep();
   }
 
@@ -1147,7 +1207,7 @@ void loop() {
   if (g_mode == AppMode::EYES &&
       emotions.current() != Emotion::NEUTRAL &&
       emotions.current() != Emotion::SLEEPY &&
-      now >= g_emotion_until) {
+      now - g_emotion_start_ms >= g_emotion_duration_ms) {
     emotions.setEmotion(g_battery_low ? Emotion::SLEEPY : Emotion::NEUTRAL, 0.06f);
   }
   // Accu hersteld / opgeladen: wakker worden uit SLEEPY.
@@ -1161,24 +1221,35 @@ void loop() {
     emotions.setEmotion(Emotion::SLEEPY, 0.06f);
   }
 
-  // Render op basis van mode.
-  switch (g_mode) {
-    case AppMode::EYES:
-      eyes.tick(now);
-      eyes.render();
-      break;
-    case AppMode::MENU:
-      renderMenu();
-      break;
-    case AppMode::BATTERY:    renderBattery();           break;
-    case AppMode::VOLUME:     renderVolumeScreen();      break;
-    case AppMode::COLOR:      renderColorPicker();       break;
-    case AppMode::SETTINGS:   renderSettings();          break;
-    case AppMode::TIME:       renderTimeScreen();        break;
-    case AppMode::LANGUAGE:   renderLanguageScreen();    break;
-    case AppMode::ORIENTATION: renderOrientationScreen(); break;
+  // Render op basis van mode. De ogen animeren continu; menu-schermen zijn
+  // statisch en worden alleen opnieuw getekend + geflusht (~434 KB over QSPI)
+  // als hun inhoud verandert -- zie menuScreenKey().
+  static uint32_t s_last_menu_key = 0;
+  static bool     s_menu_drawn    = false;
+  if (g_mode == AppMode::EYES) {
+    eyes.tick(now);
+    eyes.render();
+    gfx->flush();
+    s_menu_drawn = false;   // bij terugkeer naar een menu altijd hertekenen
+  } else {
+    const uint32_t key = menuScreenKey();
+    if (!s_menu_drawn || key != s_last_menu_key) {
+      switch (g_mode) {
+        case AppMode::MENU:        renderMenu();              break;
+        case AppMode::BATTERY:     renderBattery();           break;
+        case AppMode::VOLUME:      renderVolumeScreen();      break;
+        case AppMode::COLOR:       renderColorPicker();       break;
+        case AppMode::SETTINGS:    renderSettings();          break;
+        case AppMode::TIME:        renderTimeScreen();        break;
+        case AppMode::LANGUAGE:    renderLanguageScreen();    break;
+        case AppMode::ORIENTATION: renderOrientationScreen(); break;
+        case AppMode::EYES:        break;   // hierboven afgehandeld
+      }
+      gfx->flush();
+      s_last_menu_key = key;
+      s_menu_drawn    = true;
+    }
   }
-  gfx->flush();
 
   static uint32_t last_frame = 0;
   const uint32_t dt = now - last_frame;

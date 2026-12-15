@@ -127,9 +127,9 @@ Most behavior is tweakable without recompiling — through the on-device menus o
 | Setting | Where | Default |
 |---|---|---|
 | Eye color | Eye color menu | Orange |
-| Volume | Volume menu | 80% |
-| Language | Settings menu | English |
-| Screen orientation | Settings menu | 0° |
+| Volume | Volume menu | 85% |
+| Language | Settings menu | Dutch |
+| Screen orientation | Settings menu | 90° |
 | Date and time | Settings menu | RTC-backed |
 | Idle-to-sleep timeout | `src/main.cpp` | 5 min |
 | Clap detection threshold | `src/audio.cpp` | 8000 |

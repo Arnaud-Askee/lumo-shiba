@@ -44,8 +44,9 @@ class Imu {
 
   float    _magnitude_ema        = 1.0f;
   float    _pickup_threshold_g   = 0.20f;
-  uint32_t _next_sample_ms       = 0;
-  uint32_t _event_cooldown_until = 0;
+  // Tijdstempels i.p.v. deadlines: `now - last >= interval` is rollover-safe.
+  uint32_t _last_sample_ms       = 0;
+  uint32_t _last_event_ms        = 0;
   bool     _has_baseline         = false;
   bool     _ready                = false;
 };

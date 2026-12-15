@@ -36,8 +36,8 @@ bool Imu::begin() {
 }
 
 void Imu::tick(uint32_t now_ms) {
-  if (!_ready || now_ms < _next_sample_ms) return;
-  _next_sample_ms = now_ms + SAMPLE_INTERVAL_MS;
+  if (!_ready || now_ms - _last_sample_ms < SAMPLE_INTERVAL_MS) return;
+  _last_sample_ms = now_ms;
 
   if (!qmi.getDataReady()) return;
 
@@ -59,9 +59,9 @@ void Imu::tick(uint32_t now_ms) {
   const float delta = fabsf(mag - _magnitude_ema);
 
   // Event-detectie voordat we het EMA updaten; anders "eet" de EMA het piekje op.
-  if (now_ms >= _event_cooldown_until && delta >= _pickup_threshold_g) {
+  if (now_ms - _last_event_ms >= EVENT_COOLDOWN_MS && delta >= _pickup_threshold_g) {
     _pending_event = MotionEvent::PICKED_UP;
-    _event_cooldown_until = now_ms + EVENT_COOLDOWN_MS;
+    _last_event_ms = now_ms;
   }
 
   _magnitude_ema += EMA_ALPHA * (mag - _magnitude_ema);
