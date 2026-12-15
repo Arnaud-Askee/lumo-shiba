@@ -76,5 +76,12 @@ extern const i18n::LangTable LANG_ES = {
     /* WEATHER_NONE         */ "Sin tiempo",
     /* WEATHER_HINT         */ "Ajustes > Wi-Fi",
     /* WEATHER_STALE        */ "Sin conexion",
+    /* AGENDA_TITLE         */ "Agenda",
+    /* AGENDA_NONE          */ "Nada previsto",
+    /* AGENDA_TODAY         */ "Hoy",
+    /* AGENDA_TOMORROW      */ "Manana",
+    /* AGENDA_ALL_DAY       */ "Todo el dia",
+    /* AGENDA_NO_DATA       */ "Sin agenda",
+    /* PHONE_HINT           */ "Desde la app",
   }
 };

@@ -78,4 +78,24 @@ bool draw(Arduino_GFX* gfx, size_t index) {
   return ok;
 }
 
+bool drawJpeg(Arduino_GFX* gfx, const uint8_t* data, size_t len, int x, int y) {
+  if (!data || !len) return false;
+  // JPEGDEC leest alleen; de const-cast is veilig.
+  if (!g_jpeg.openRAM(const_cast<uint8_t*>(data), (int)len, drawBlock)) return false;
+  // JPEGDEC 1.8.5 schreef bij een 280x280-hoes (4:2:0) buiten zijn buffer
+  // en liet de ESP crashen. 272x272 (veelvoud van 16) werkt: alleen
+  // veelvouden van 16 en niet groter dan 320 accepteren.
+  const int w = g_jpeg.getWidth(), h = g_jpeg.getHeight();
+  if (w % 16 || h % 16 || w > 320 || h > 320) {
+    Serial.printf("[foto] JPEG %dx%d geweigerd (moet veelvoud van 16 zijn)\n", w, h);
+    g_jpeg.close();
+    return false;
+  }
+  g_target = gfx;
+  g_jpeg.setPixelType(RGB565_LITTLE_ENDIAN);
+  const bool ok = g_jpeg.decode(x, y, 0) == 1;
+  g_jpeg.close();
+  return ok;
+}
+
 }  // namespace photos

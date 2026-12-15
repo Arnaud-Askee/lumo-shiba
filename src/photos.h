@@ -19,4 +19,8 @@ size_t count();
 // al gewist zijn). Geeft false als lezen of decoderen faalt.
 bool draw(Arduino_GFX* gfx, size_t index);
 
+// Een JPEG uit het geheugen (bv. de muziekhoes, #28) tekenen met de
+// linkerbovenhoek op (x, y). Deelt de decoder met draw().
+bool drawJpeg(Arduino_GFX* gfx, const uint8_t* data, size_t len, int x, int y);
+
 }  // namespace photos

@@ -69,5 +69,12 @@ extern const i18n::LangTable LANG_NL = {
     /* WEATHER_NONE         */ "Geen weer",
     /* WEATHER_HINT         */ "Instellingen > Wi-Fi",
     /* WEATHER_STALE        */ "Offline",
+    /* AGENDA_TITLE         */ "Agenda",
+    /* AGENDA_NONE          */ "Niets gepland",
+    /* AGENDA_TODAY         */ "Vandaag",
+    /* AGENDA_TOMORROW      */ "Morgen",
+    /* AGENDA_ALL_DAY       */ "Hele dag",
+    /* AGENDA_NO_DATA       */ "Geen agenda",
+    /* PHONE_HINT           */ "Via de app",
   }
 };

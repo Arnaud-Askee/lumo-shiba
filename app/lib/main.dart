@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'lumo_device.dart';
+import 'relay.dart';
 import 'weather_service.dart';
 
 // Couleurs du coffret : tête brune sur fond ivoire.
@@ -63,6 +64,7 @@ class ConnectScreen extends StatefulWidget {
 
 class _ConnectScreenState extends State<ConnectScreen> {
   static const _lastKey = 'last_device';
+  static const _lastNameKey = 'last_device_name';
 
   final _found = <String, DiscoveredDevice>{};
   StreamSubscription<DiscoveredDevice>? _scan;
@@ -101,6 +103,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
       return;
     }
     _rescan();
+    // Le dernier chien peut être déjà relié au relais (il ne s'annonce plus) :
+    // on s'y connecte directement, sans attendre la recherche.
+    final last = _lastId;
+    if (last != null) {
+      final name = prefs.getString(_lastNameKey) ?? 'Lumo';
+      _connectTo(last, name);
+    }
   }
 
   void _rescan() {
@@ -122,18 +131,29 @@ class _ConnectScreenState extends State<ConnectScreen> {
     });
   }
 
-  Future<void> _connect(DiscoveredDevice d) async {
+  Future<void> _connect(DiscoveredDevice d) =>
+      _connectTo(d.id, d.name.isEmpty ? 'Lumo' : d.name);
+
+  Future<void> _connectTo(String id, String name) async {
     if (_connecting) return;
     setState(() {
       _connecting = true;
-      _status = 'Connexion à ${d.name}…';
+      _status = 'Connexion à $name…';
     });
     await _scan?.cancel();
-    final dev = LumoDevice(ble, d.id, d.name.isEmpty ? 'Lumo' : d.name);
+    final dev = LumoDevice(ble, id, name);
     try {
       await dev.connect();
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_lastKey, d.id);
+      await prefs.setString(_lastKey, id);
+      await prefs.setString(_lastNameKey, name);
+      _lastId = id;
+      // Relais en arrière-plan : démarré d'office (désactivable dans l'appli).
+      if (await RelayBridge.wanted()) {
+        try {
+          await RelayBridge.start(id);
+        } catch (_) {}
+      }
       if (!mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => HomeScreen(device: dev)),
@@ -246,6 +266,8 @@ class _HomeScreenState extends State<HomeScreen> {
         parts.add('météo : localisation refusée');
       } else {
         await dev.sendWeather(w);
+        // Position pour le relais (météo toutes les 30 min, appli fermée).
+        RelayBridge.config(lat: w.lat, lon: w.lon, city: w.city).catchError((_) {});
         parts.add('météo ✓ ${w.temp.toStringAsFixed(1)} °C'
             '${w.city.isEmpty ? '' : ' à ${w.city}'}');
       }
@@ -322,6 +344,7 @@ class _HomeScreenState extends State<HomeScreen> {
               trailing: IconButton(icon: const Icon(Icons.refresh), onPressed: _syncAll),
             ),
           ),
+          RelayCard(address: dev.id),
           const SizedBox(height: 8),
           ValueListenableBuilder<LumoSettings?>(
             valueListenable: dev.settings,

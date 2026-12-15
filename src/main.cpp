@@ -3,7 +3,8 @@
 //   - Swipe omlaag vanaf de bovenrand in EYES -> MENU (4 knoppen) (#5)
 //   - Swipe links in EYES of BOOT-knop (GPIO0) -> CLOCK (#6)
 //   - Elk module valt na 10 s zonder interactie terug naar EYES (home)
-//   - Carrousel (in een lus): PHOTO | EYES | CLOCK | WEATHER | PHOTO ... (#21)
+//   - Carrousel (in een lus): PHOTO | EYES | CLOCK | WEATHER | AGENDA | PHOTO ...
+//     (#21, #23)
 //     Swipe links
 //     = module rechts ervan, swipe rechts = module links ervan (#19).
 //     In PHOTO: swipe omhoog/omlaag = volgende/vorige foto (in een lus).
@@ -35,6 +36,7 @@
 #include "voice.h"
 #include "lumo_sr.h"
 #include "ble.h"
+#include "phone.h"
 #include <ArduinoJson.h>
 
 // Display-rotatie leeft in settings.orientation() (NVS-persistent, default 1)
@@ -112,9 +114,13 @@ enum class AppMode : uint8_t {
   WEATHER,      // weer via Wi-Fi + Open-Meteo (#21)
   WIFI,         // Wi-Fi-instellingen + configuratie-portaal (#20)
   WALK,         // spraak "balade": shiba wandelt over een pad (#26)
+  AGENDA,       // afspraken + mails van de telefoon (#23)
+  MEDIA,        // muziek op de telefoon: hoes, titel, artiest (#28)
 };
 
 static AppMode g_mode = AppMode::EYES;
+static uint32_t g_look_up_until_ms = 0;  // nieuwe mail: naar boven kijken tot dan (#23)
+static bool modeIsCarousel();
 
 // --- Menu layout ----------------------------------------------------------
 
@@ -1147,6 +1153,34 @@ static void tickBle(uint32_t now) {
     }
   }
 
+  // Telefoon als relais (#23, #28).
+  if (ble::takeAgenda(json)) phone::applyAgenda(json);
+  if (ble::takeNotif(json)) {
+    bool new_mail = false;
+    phone::applyNotif(json, new_mail);
+    if (new_mail && g_mode == AppMode::EYES &&
+        emotions.current() == Emotion::NEUTRAL && !g_petting) {
+      // Nieuwe mail: even naar boven kijken.
+      eyes.setLookTarget(0.0f, -0.9f);
+      eyes.blink();
+      g_look_up_until_ms = now + 2500;
+    }
+  }
+  if (ble::takeMedia(json)) {
+    bool started = false;
+    phone::applyMedia(json, started);
+    if (started && modeIsCarousel()) {
+      g_mode = AppMode::MEDIA;
+      noteInteraction();   // muziek = leven: scherm weer helder, niet slapen
+    }
+  }
+  {
+    const uint8_t* art;
+    size_t   art_len;
+    uint32_t art_id;
+    if (ble::takeArt(art, art_len, art_id)) phone::setArt(art, art_len, art_id);
+  }
+
   uint32_t t;
   if (ble::takeTime(t) && t > 1600000000UL) {
     struct timeval tv = {(time_t)t, 0};
@@ -1327,6 +1361,22 @@ static void tickIdleLook(uint32_t now) {
   }
   // Zolang hij luistert blijft hij je aankijken (geen idle-blikken).
   if (g_listen_until_ms && (int32_t)(now - g_listen_until_ms) < 0) return;
+  if (g_look_up_until_ms) {   // nieuwe mail: blijft even naar boven kijken
+    if ((int32_t)(now - g_look_up_until_ms) < 0) return;
+    g_look_up_until_ms = 0;
+    eyes.setLookTarget(0.0f, 0.0f);
+  }
+  // Muziek op de telefoon (#28): op de maat heen en weer kijken.
+  if (phone::media().playing) {
+    static uint32_t last_beat = 0;
+    static bool     left      = false;
+    if (now - last_beat >= 500) {
+      last_beat = now;
+      left = !left;
+      eyes.setLookTarget(left ? -0.35f : 0.35f, 0.1f);
+    }
+    return;
+  }
 
   static uint32_t last_look_change_ms = 0;
   static uint32_t look_interval_ms    = 0;
@@ -1463,7 +1513,7 @@ static void handlePhotoInput(TouchEvent te) {
       if (n) g_photo_index = (g_photo_index + n - 1) % n;
       break;
     case TouchEvent::SWIPE_RIGHT:
-      g_mode = AppMode::WEATHER;
+      g_mode = AppMode::AGENDA;
       break;
     case TouchEvent::SWIPE_LEFT:
       g_mode = AppMode::EYES;
@@ -1474,10 +1524,22 @@ static void handlePhotoInput(TouchEvent te) {
 }
 
 // --- Weer (#21) ---------------------------------------------------------------
-// Carrousel: swipe rechts = klok, swipe links = foto's (lus).
+// Carrousel: swipe rechts = klok, swipe links = agenda.
 static void handleWeatherInput(TouchEvent te) {
   if (te == TouchEvent::SWIPE_RIGHT)     openClock();
+  else if (te == TouchEvent::SWIPE_LEFT) g_mode = AppMode::AGENDA;
+}
+
+// Agenda (#23): swipe rechts = weer, swipe links = foto's (lus).
+static void handleAgendaInput(TouchEvent te) {
+  if (te == TouchEvent::SWIPE_RIGHT)     g_mode = AppMode::WEATHER;
   else if (te == TouchEvent::SWIPE_LEFT) g_mode = AppMode::PHOTO;
+}
+
+// Muziek (#28): elke tik of swipe -> terug naar de ogen. Bij het volgende
+// nummer komt de hoes vanzelf terug.
+static void handleMediaInput(TouchEvent te) {
+  if (te != TouchEvent::NONE) g_mode = AppMode::EYES;
 }
 
 static constexpr uint16_t WX_SUN   = 0xFE60;
@@ -1612,6 +1674,180 @@ static void renderWeather() {
   if (stale) strlcpy(line, i18n::t(i18n::T::WEATHER_STALE), sizeof(line));
   else       strlcpy(line, st.city, sizeof(line));
   drawCenteredText(line, 408, 2, 0x9CD3);
+}
+
+// --- Telefoon: agenda (#23) en muziek (#28) ------------------------------------
+
+// Tekst gecentreerd, ingekort tot hij binnen de ronde rand past op hoogte cy.
+static void drawCenteredFit(const char* text, int16_t cy, uint8_t size, uint16_t color) {
+  const int32_t R  = LCD_WIDTH / 2;
+  const int32_t dy = cy - LCD_HEIGHT / 2;
+  const int32_t half = (int32_t)sqrtf((float)(R * R - dy * dy)) - 16;
+  int32_t max_chars = (2 * half) / (6 * size);
+  if (max_chars < 3) max_chars = 3;
+  char buf[64];
+  strlcpy(buf, text, sizeof(buf));
+  if ((int32_t)strlen(buf) > max_chars && max_chars < (int32_t)sizeof(buf)) {
+    buf[max_chars - 2] = '.';
+    buf[max_chars - 1] = '.';
+    buf[max_chars]     = 0;
+  }
+  drawCenteredText(buf, cy, size, color);
+}
+
+// Envelopje + aantal mails, gecentreerd op cy.
+static void drawMailBadge(int16_t cy, uint16_t unread, const char* from) {
+  char line[48];
+  if (from && from[0]) snprintf(line, sizeof(line), "%u - %s", (unsigned)unread, from);
+  else                 snprintf(line, sizeof(line), "%u", (unsigned)unread);
+  // Breedte inkorten zoals drawCenteredFit, maar met ruimte voor het icoon.
+  const int16_t env_w = 30, env_h = 20, gap = 10;
+  const int32_t R = LCD_WIDTH / 2, dy = cy - LCD_HEIGHT / 2;
+  const int32_t room = 2 * ((int32_t)sqrtf((float)(R * R - dy * dy)) - 16) - env_w - gap;
+  int32_t max_chars = room / 12;
+  if (max_chars < 3) max_chars = 3;
+  if ((int32_t)strlen(line) > max_chars && max_chars < (int32_t)sizeof(line)) {
+    line[max_chars - 2] = '.';
+    line[max_chars - 1] = '.';
+    line[max_chars]     = 0;
+  }
+  const int16_t text_w = (int16_t)strlen(line) * 12;
+  const int16_t x0 = LCD_WIDTH / 2 - (env_w + gap + text_w) / 2;
+  const uint16_t col = getGlobalEyeColor();
+  gfx->drawRect(x0, cy - env_h / 2, env_w, env_h, col);
+  gfx->drawRect(x0 + 1, cy - env_h / 2 + 1, env_w - 2, env_h - 2, col);
+  gfx->drawLine(x0, cy - env_h / 2, x0 + env_w / 2, cy + 2, col);
+  gfx->drawLine(x0 + env_w - 1, cy - env_h / 2, x0 + env_w / 2, cy + 2, col);
+  gfx->setTextSize(2);
+  gfx->setTextColor(0xFFFF);
+  gfx->setCursor(x0 + env_w + gap, cy - 8);
+  gfx->print(line);
+}
+
+// "14:30", "Demain 14:30", "lun 16 14:30" of "Journee".
+static void agendaWhen(const phone::Event& ev, time_t now, char* out, size_t cap) {
+  struct tm s, n;
+  localtime_r(&ev.start, &s);
+  localtime_r(&now, &n);
+  // Dagverschil op basis van kalenderdagen (tijd is lokaal en naief).
+  const long day_s = (long)(ev.start / 86400), day_n = (long)(now / 86400);
+  const long diff  = day_s - day_n;
+  char hm[8];
+  snprintf(hm, sizeof(hm), "%02d:%02d", s.tm_hour, s.tm_min);
+  const char* time_part = ev.all_day ? i18n::t(i18n::T::AGENDA_ALL_DAY) : hm;
+  if (diff <= 0) {
+    // Vandaag (of al bezig sinds een eerdere dag).
+    strlcpy(out, ev.all_day ? i18n::t(i18n::T::AGENDA_TODAY) : hm, cap);
+  } else if (diff == 1) {
+    snprintf(out, cap, "%s %s", i18n::t(i18n::T::AGENDA_TOMORROW),
+             ev.all_day ? "" : hm);
+  } else {
+    char day[4];
+    strlcpy(day, i18n::t(static_cast<i18n::T>(static_cast<uint16_t>(i18n::T::DAY_SUN) + s.tm_wday)),
+            sizeof(day));
+    snprintf(out, cap, "%s %d %s", day, s.tm_mday, ev.all_day ? "" : time_part);
+  }
+}
+
+static void renderAgenda() {
+  gfx->fillScreen(0x0000);
+  const phone::Agenda& a = phone::agenda();
+  const phone::Mail&   m = phone::mail();
+  drawCenteredText(i18n::t(i18n::T::AGENDA_TITLE), 66, 3, getGlobalEyeColor());
+
+  if (!a.valid) {
+    drawCenteredText(i18n::t(i18n::T::AGENDA_NO_DATA), 220, 3, 0xFFFF);
+    drawCenteredText(i18n::t(i18n::T::PHONE_HINT), 265, 2, 0x8410);
+    return;
+  }
+  const time_t now = time(nullptr);
+  uint8_t shown = 0;
+  for (uint8_t i = 0; i < a.count && shown < 3; i++) {
+    const phone::Event& ev = a.ev[i];
+    if (ev.end && ev.end <= now) continue;   // al voorbij
+    const int16_t y = 134 + shown * 86;
+    char when[32];
+    agendaWhen(ev, now, when, sizeof(when));
+    const bool soon = !ev.all_day && ev.start > now && ev.start - now <= 15 * 60;
+    drawCenteredFit(when, y, 2, soon ? getGlobalEyeColor() : 0x9CD3);
+    drawCenteredFit(ev.title, y + 32, 3, 0xFFFF);
+    shown++;
+  }
+  if (shown == 0) drawCenteredText(i18n::t(i18n::T::AGENDA_NONE), 230, 3, 0x9CD3);
+  if (m.valid && m.unread > 0) drawMailBadge(406, m.unread, m.from);
+}
+
+// Muziek (#28): hoes 272x272 bovenaan (veelvoud van 16, zie photos::drawJpeg),
+// titel en artiest eronder.
+static constexpr int16_t ART_SIZE = 272;
+static constexpr int16_t ART_Y    = 50;
+
+static void renderMedia() {
+  gfx->fillScreen(0x0000);
+  const phone::Media& md = phone::media();
+  const int16_t ax = (LCD_WIDTH - ART_SIZE) / 2;
+  bool drawn = false;
+  if (phone::hasArt()) {
+    drawn = photos::drawJpeg(gfx, phone::artData(), phone::artLen(), ax, ART_Y);
+  }
+  if (!drawn) {
+    // Geen hoes: muzieknoot in de themakleur.
+    const uint16_t c = getGlobalEyeColor();
+    gfx->drawRoundRect(ax, ART_Y, ART_SIZE, ART_SIZE, 24, 0x4208);
+    const int16_t cx = LCD_WIDTH / 2, cy = ART_Y + ART_SIZE / 2;
+    gfx->fillCircle(cx - 40, cy + 50, 26, c);
+    gfx->fillCircle(cx + 50, cy + 30, 26, c);
+    gfx->fillRect(cx - 20, cy - 70, 10, 120, c);
+    gfx->fillRect(cx + 70, cy - 90, 10, 120, c);
+    gfx->fillRect(cx - 20, cy - 90, 100, 18, c);
+  }
+  if (!md.playing) {
+    // Pauze: twee balkjes over de hoes.
+    const int16_t cx = LCD_WIDTH / 2, cy = ART_Y + ART_SIZE / 2;
+    gfx->fillRoundRect(cx - 38, cy - 40, 26, 80, 6, 0xFFFF);
+    gfx->fillRoundRect(cx + 12, cy - 40, 26, 80, 6, 0xFFFF);
+  }
+  drawCenteredFit(md.title, 362, 3, 0xFFFF);
+  drawCenteredFit(md.artist, 402, 2, 0x9CD3);
+}
+
+// Herinnering 5 min voor een afspraak (#23): verrast kijken + blaf, en de
+// agenda tonen. Een keer per afspraak (start + titel als sleutel).
+static constexpr uint32_t REMIND_BEFORE_S = 5 * 60;
+static uint32_t g_reminded_key = 0;
+
+static uint32_t eventKey(const phone::Event& ev) {
+  uint32_t h = 2166136261u ^ (uint32_t)ev.start;
+  for (const char* p = ev.title; *p; p++) { h ^= (uint8_t)*p; h *= 16777619u; }
+  return h;
+}
+
+static bool modeIsCarousel() {
+  return g_mode == AppMode::EYES || g_mode == AppMode::CLOCK ||
+         g_mode == AppMode::PHOTO || g_mode == AppMode::WEATHER ||
+         g_mode == AppMode::AGENDA || g_mode == AppMode::MEDIA;
+}
+
+static void tickAgendaReminder(uint32_t now_ms) {
+  static uint32_t last = 0;
+  if (now_ms - last < 1000) return;
+  last = now_ms;
+  const phone::Agenda& a = phone::agenda();
+  if (!a.valid) return;
+  const time_t now = time(nullptr);
+  for (uint8_t i = 0; i < a.count; i++) {
+    const phone::Event& ev = a.ev[i];
+    if (ev.all_day || ev.start <= now || ev.start - now > (time_t)REMIND_BEFORE_S) continue;
+    const uint32_t key = eventKey(ev);
+    if (key == g_reminded_key) return;
+    g_reminded_key = key;
+    Serial.println(">>> agenda: herinnering");
+    if (!modeIsCarousel()) return;   // niet midden in een instelling storen
+    g_mode = AppMode::AGENDA;
+    audio.playScream();              // korte blaf
+    noteInteraction();
+    return;
+  }
 }
 
 // --- Wi-Fi-instellingen (#20) ---------------------------------------------------
@@ -2079,7 +2315,9 @@ static void tickScreenSaver(uint32_t now) {
   // Uitzondering: het Wi-Fi-portaal; dan staat de gebruiker op zijn telefoon.
   const bool portal_open = g_mode == AppMode::WIFI &&
                            net::status().state == net::State::PORTAL;
-  if (g_mode != AppMode::EYES && !portal_open && idle >= MODULE_IDLE_RETURN_MS) {
+  // En de muziek-hoes zolang er muziek speelt (#28).
+  const bool music_on = g_mode == AppMode::MEDIA && phone::media().playing;
+  if (g_mode != AppMode::EYES && !portal_open && !music_on && idle >= MODULE_IDLE_RETURN_MS) {
     Serial.println("[scherm] module idle -> ogen");
     g_mode = AppMode::EYES;   // tijd staat al in de RTC (handleTimeTap)
   }
@@ -2253,6 +2491,16 @@ static uint32_t menuScreenKey() {
     case AppMode::PHOTO:
       mix(static_cast<uint32_t>(g_photo_index));
       break;
+    case AppMode::AGENDA:
+      // Nieuwe gegevens; per minuut voor "bijna" en voorbije afspraken.
+      mix(phone::version());
+      mix(static_cast<uint32_t>(time(nullptr) / 60));
+      mix(getGlobalEyeColor());
+      break;
+    case AppMode::MEDIA:
+      mix(phone::version());
+      mix(getGlobalEyeColor());
+      break;
     case AppMode::WEATHER:
     case AppMode::WIFI:
       // Nieuwe data of status uit de net-task; per minuut voor "offline"/tijd.
@@ -2308,6 +2556,7 @@ void loop() {
 
   tickVoice();
   tickBle(now);
+  tickAgendaReminder(now);
 
   // Clap-detectie: iemand klapt naast Lumo -> SURPRISED.
   if (audio.clapPending()) {
@@ -2338,6 +2587,8 @@ void loop() {
         case AppMode::PHOTO:    handlePhotoInput(te);        break;
         case AppMode::WEATHER:  handleWeatherInput(te);      break;
         case AppMode::WIFI:     handleWifiInput(te);         break;
+        case AppMode::AGENDA:   handleAgendaInput(te);       break;
+        case AppMode::MEDIA:    handleMediaInput(te);        break;
         case AppMode::WALK:     g_mode = AppMode::EYES;      break;   // tik = stoppen
         default:                handleSubscreenInput(te);    break;
       }
@@ -2435,6 +2686,8 @@ void loop() {
         case AppMode::PHOTO:       renderPhoto();             break;
         case AppMode::WEATHER:     renderWeather();           break;
         case AppMode::WIFI:        renderWifiScreen();        break;
+        case AppMode::AGENDA:      renderAgenda();            break;
+        case AppMode::MEDIA:       renderMedia();             break;
         case AppMode::EYES:
         case AppMode::WALK:        break;   // hierboven afgehandeld
       }

@@ -74,6 +74,8 @@ class LumoWeather {
   final int code; // code météo WMO
   final bool isDay;
   final String city;
+  // Position (pour le relais en arrière-plan) : jamais envoyée au chien.
+  final double? lat, lon;
 
   LumoWeather({
     required this.temp,
@@ -82,6 +84,8 @@ class LumoWeather {
     required this.code,
     required this.isDay,
     required this.city,
+    this.lat,
+    this.lon,
   });
 
   Map<String, dynamic> toJson() => {

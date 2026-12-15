@@ -64,6 +64,8 @@ class WeatherService {
       tmax: ((daily['temperature_2m_max'] as List).first as num).toDouble(),
       tmin: ((daily['temperature_2m_min'] as List).first as num).toDouble(),
       city: city,
+      lat: pos.latitude,
+      lon: pos.longitude,
     );
   }
 }

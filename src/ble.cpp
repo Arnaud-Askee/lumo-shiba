@@ -3,6 +3,7 @@
 #include <BLE2902.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
+#include <esp_heap_caps.h>
 #include <esp_mac.h>
 
 namespace ble {
@@ -13,6 +14,10 @@ constexpr char INFO_UUID[]     = "5b1a0001-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char SETTINGS_UUID[] = "5b1a0002-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char TIME_UUID[]     = "5b1a0003-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char WEATHER_UUID[]  = "5b1a0004-6c75-4d6f-9e2a-8f3c1d2e4b70";
+constexpr char AGENDA_UUID[]   = "5b1a0005-6c75-4d6f-9e2a-8f3c1d2e4b70";
+constexpr char NOTIF_UUID[]    = "5b1a0006-6c75-4d6f-9e2a-8f3c1d2e4b70";
+constexpr char MEDIA_UUID[]    = "5b1a0007-6c75-4d6f-9e2a-8f3c1d2e4b70";
+constexpr char ART_UUID[]      = "5b1a0008-6c75-4d6f-9e2a-8f3c1d2e4b70";
 
 bool               g_active   = false;
 BLEServer*         g_server   = nullptr;
@@ -30,6 +35,102 @@ char          g_rx_weather[RX_MAX + 1];
 bool          g_rx_weather_set = false;
 uint32_t      g_rx_time = 0;
 bool          g_rx_time_set = false;
+
+// JSON-berichten (agenda, mail, muziek): zelfde patroon als SETTINGS.
+struct JsonSlot {
+  char buf[RX_MAX + 1];
+  bool set = false;
+};
+JsonSlot g_rx_agenda, g_rx_notif, g_rx_media;
+
+void storeJson(JsonSlot& slot, const String& v) {
+  if (v.length() == 0 || v.length() > RX_MAX) return;
+  portENTER_CRITICAL(&g_mux);
+  memcpy(slot.buf, v.c_str(), v.length());
+  slot.buf[v.length()] = 0;
+  slot.set = true;
+  portEXIT_CRITICAL(&g_mux);
+}
+
+bool takeJson(JsonSlot& slot, String& out) {
+  if (!slot.set) return false;
+  char buf[RX_MAX + 1];
+  portENTER_CRITICAL(&g_mux);
+  memcpy(buf, slot.buf, sizeof(buf));
+  slot.set = false;
+  portEXIT_CRITICAL(&g_mux);
+  out = buf;
+  return true;
+}
+
+class JsonCb : public BLECharacteristicCallbacks {
+ public:
+  explicit JsonCb(JsonSlot& slot) : slot_(slot) {}
+  void onWrite(BLECharacteristic* c) override { storeJson(slot_, c->getValue()); }
+ private:
+  JsonSlot& slot_;
+};
+
+// Hoes (#28): drie PSRAM-buffers die van rol wisselen (alleen pointers
+// verwisselen onder de mux, nooit 40 KB kopieren in een kritieke sectie).
+//   rx      : wordt gevuld door de NimBLE-task
+//   ready   : laatste complete hoes, nog niet opgehaald
+//   shown   : van loop() (takeArt)
+constexpr size_t ART_MAX = 48 * 1024;
+uint8_t* g_art_rx    = nullptr;
+uint8_t* g_art_ready = nullptr;
+uint8_t* g_art_shown = nullptr;
+size_t   g_art_rx_len = 0, g_art_rx_size = 0, g_art_ready_len = 0;
+uint32_t g_art_rx_id = 0, g_art_ready_id = 0;
+bool     g_art_rx_ok = false, g_art_ready_set = false;
+
+uint32_t rdU32(const uint8_t* b) {
+  return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) |
+         ((uint32_t)b[3] << 24);
+}
+
+class ArtCb : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* c) override {
+    if (!g_art_rx) return;
+    String v = c->getValue();
+    const uint8_t* b = (const uint8_t*)v.c_str();
+    const size_t n = v.length();
+    if (n < 5) return;
+    switch (b[0]) {
+      case 0x01:   // start: id, totale grootte
+        g_art_rx_id   = rdU32(b + 1);
+        g_art_rx_size = n >= 9 ? rdU32(b + 5) : 0;
+        g_art_rx_len  = 0;
+        g_art_rx_ok   = g_art_rx_size > 0 && g_art_rx_size <= ART_MAX;
+        break;
+      case 0x02: {  // data op offset (moet aansluiten)
+        const uint32_t off = rdU32(b + 1);
+        const size_t   len = n - 5;
+        if (!g_art_rx_ok || off != g_art_rx_len || off + len > g_art_rx_size) {
+          g_art_rx_ok = false;
+          return;
+        }
+        memcpy(g_art_rx + off, b + 5, len);
+        g_art_rx_len += len;
+        break;
+      }
+      case 0x03:   // klaar
+        if (g_art_rx_ok && rdU32(b + 1) == g_art_rx_id &&
+            g_art_rx_len == g_art_rx_size) {
+          portENTER_CRITICAL(&g_mux);
+          uint8_t* t      = g_art_ready;
+          g_art_ready     = g_art_rx;
+          g_art_rx        = t;
+          g_art_ready_len = g_art_rx_len;
+          g_art_ready_id  = g_art_rx_id;
+          g_art_ready_set = true;
+          portEXIT_CRITICAL(&g_mux);
+        }
+        g_art_rx_ok = false;
+        break;
+    }
+  }
+};
 
 class ServerCb : public BLEServerCallbacks {
   void onConnect(BLEServer*) override {
@@ -117,6 +218,20 @@ void begin() {
   BLECharacteristic* wx = svc->createCharacteristic(
       WEATHER_UUID, BLECharacteristic::PROPERTY_WRITE);
   wx->setCallbacks(new WeatherCb());
+  svc->createCharacteristic(AGENDA_UUID, BLECharacteristic::PROPERTY_WRITE)
+      ->setCallbacks(new JsonCb(g_rx_agenda));
+  svc->createCharacteristic(NOTIF_UUID, BLECharacteristic::PROPERTY_WRITE)
+      ->setCallbacks(new JsonCb(g_rx_notif));
+  svc->createCharacteristic(MEDIA_UUID, BLECharacteristic::PROPERTY_WRITE)
+      ->setCallbacks(new JsonCb(g_rx_media));
+  // Hoes-buffers een keer in PSRAM (blijven ook na end() bestaan).
+  if (!g_art_rx) {
+    g_art_rx    = (uint8_t*)heap_caps_malloc(ART_MAX, MALLOC_CAP_SPIRAM);
+    g_art_ready = (uint8_t*)heap_caps_malloc(ART_MAX, MALLOC_CAP_SPIRAM);
+    g_art_shown = (uint8_t*)heap_caps_malloc(ART_MAX, MALLOC_CAP_SPIRAM);
+  }
+  svc->createCharacteristic(ART_UUID, BLECharacteristic::PROPERTY_WRITE)
+      ->setCallbacks(new ArtCb());
   svc->start();
 
   BLEAdvertising* adv = BLEDevice::getAdvertising();
@@ -176,6 +291,24 @@ bool takeWeather(String& out) {
   g_rx_weather_set = false;
   portEXIT_CRITICAL(&g_mux);
   out = buf;
+  return true;
+}
+
+bool takeAgenda(String& out) { return takeJson(g_rx_agenda, out); }
+bool takeNotif(String& out) { return takeJson(g_rx_notif, out); }
+bool takeMedia(String& out) { return takeJson(g_rx_media, out); }
+
+bool takeArt(const uint8_t*& data, size_t& len, uint32_t& id) {
+  if (!g_art_ready_set) return false;
+  portENTER_CRITICAL(&g_mux);
+  uint8_t* t      = g_art_shown;
+  g_art_shown     = g_art_ready;
+  g_art_ready     = t;
+  len             = g_art_ready_len;
+  id              = g_art_ready_id;
+  g_art_ready_set = false;
+  portEXIT_CRITICAL(&g_mux);
+  data = g_art_shown;
   return true;
 }
 

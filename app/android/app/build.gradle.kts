@@ -67,3 +67,8 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // NotificationCompat, ServiceCompat (relais en arrière-plan)
+    implementation("androidx.core:core-ktx:1.13.1")
+}

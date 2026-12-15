@@ -12,6 +12,15 @@
 //   ...0003 TIME      write         uint32 LE: lokale tijd (Unix, naief)
 //   ...0004 WEATHER   write         JSON: temp, tmin, tmax, code (WMO),
 //                                   is_day, city -- de app is de gateway
+//   ...0005 AGENDA    write         JSON: {"ev":[{s,e,a,t}]} komende afspraken
+//                                   (#23), s/e lokale tijd, a = hele dag
+//   ...0006 NOTIF     write         JSON: {n, from, subj, id} mails (#23)
+//   ...0007 MEDIA     write         JSON: {playing, title, artist, art}
+//                                   muziek op de telefoon (#28)
+//   ...0008 ART       write         hoes als JPEG, in stukken (#28):
+//                                   0x01 id:u32 size:u32 = start
+//                                   0x02 offset:u32 data... = data
+//                                   0x03 id:u32 = klaar
 //
 // De BLE-callbacks draaien in de NimBLE-task. Ze zetten alleen data klaar;
 // toepassen (I2C, scherm, NVS) gebeurt in loop() via de take*()-functies.
@@ -30,5 +39,12 @@ void publishSettings(const String& json);   // notify als er een app luistert
 bool takeSettings(String& json_out);
 bool takeTime(uint32_t& local_epoch_out);
 bool takeWeather(String& json_out);
+bool takeAgenda(String& json_out);
+bool takeNotif(String& json_out);
+bool takeMedia(String& json_out);
+
+// Laatst volledig ontvangen hoes (JPEG in PSRAM). De buffer blijft geldig
+// tot de volgende takeArt() die true geeft.
+bool takeArt(const uint8_t*& data, size_t& len, uint32_t& id);
 
 }  // namespace ble
