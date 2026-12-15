@@ -47,9 +47,24 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 - USB plug/unplug events trigger emotion changes
 - Battery-aware mood — Lumo gets sleepy when low on power
 
+**Swipe carousel** — Photos | Eyes | Clock | Weather, in a loop: swipe left or right to move between them. Every screen returns to the eyes after 10 s without interaction.
+
 **Clock** (swipe left from the eyes, or press the right-hand BOOT button)
 - Large time, localized day and date, and a 60-dot seconds ring in the eye color
-- Returns to the eyes by itself after 5 s; swipe right, tap or press the button to go back sooner
+- Swipe right, tap or press the button to go back to the eyes
+
+**Weather** (swipe left from the clock — needs Wi-Fi)
+- Weather icon, current temperature and today's min / max for the location found from your internet connection
+- Refreshed every 30 min; shown greyed out as "offline" when the data is more than 3 h old
+
+**Wi-Fi** (Settings → Wi-Fi → Set up)
+- Lumo opens a temporary network `Lumo-XXXX` (password shown on screen); join it with your phone and pick your Wi-Fi on the page that opens (or http://192.168.4.1)
+- Every 30 min Lumo connects briefly, sets its clock (NTP + time zone from IP geolocation), fetches the weather, then turns Wi-Fi off again to save battery
+- Serial commands: `wifi sync` (refresh now), `wifi portal`
+
+**Photos** (swipe right from the eyes)
+- Shows your own photos full screen; swipe up / down for the next / previous one, in a loop
+- Photos are not stored in git: prepare each one with `tools/make_photo.ps1` (square crop, 466×466 JPEG into `data/photos/`), then send them with `pio run -t uploadfs`
 
 **On-device menus** (swipe down from the top edge of the screen; swipe up to close)
 - **Status** — battery percentage, voltage, charging state
@@ -64,7 +79,7 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 
 **Power & persistence**
 - Deep-sleep after idle, wake on touch
-- AMOLED care: dims after 2 min without interaction, menus fall back to the eyes after 1 min, and the eyes' resting position slowly shifts a few pixels every 3 min
+- AMOLED care: dims after 2 min without interaction, every screen falls back to the eyes after 10 s, and the eyes' resting position slowly shifts a few pixels every 3 min
 - Settings stored in NVS (volume, color, language, orientation)
 - RTC keeps time through power cycles
 
@@ -204,6 +219,8 @@ Lumo stands on the shoulders of:
 - [**RoboEyes**](https://github.com/FluxGarage/RoboEyes) by FluxGarage — conceptual inspiration for the emotion-driven eye system
 - [**ESP Web Tools**](https://esphome.github.io/esp-web-tools/) — browser-based flashing
 - The ES8311 codec driver included in `lib/es8311/` is derived from Waveshare and Espressif example code
+- Weather data: [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0, free for non-commercial use)
+- Location from IP: [ip-api.com](https://ip-api.com/) (free for non-commercial use)
 - Bark sound: [barking-dog-2](https://freesound.org/s/553189/) by nachtmahrTV on Freesound (CC0), trimmed to 1 s in `assets/bark.wav`
 
 Lumo was developed with assistance from [Claude Code](https://www.anthropic.com/claude-code).

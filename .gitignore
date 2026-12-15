@@ -44,3 +44,5 @@ TODO.md
 tasks.md
 notes.md
 TODO.md
+# Personal photos for the Photo module (#19): uploaded with `pio run -t uploadfs`
+/data/photos/

@@ -1,7 +1,12 @@
 // Lumo - hoofdloop met emotie + menu-UI.
 // Mode-switching:
 //   - Swipe omlaag vanaf de bovenrand in EYES -> MENU (4 knoppen) (#5)
-//   - Swipe links in EYES of BOOT-knop (GPIO0) -> CLOCK; na 5 s terug (#6)
+//   - Swipe links in EYES of BOOT-knop (GPIO0) -> CLOCK (#6)
+//   - Elk module valt na 10 s zonder interactie terug naar EYES (home)
+//   - Carrousel (in een lus): PHOTO | EYES | CLOCK | WEATHER | PHOTO ... (#21)
+//     Swipe links
+//     = module rechts ervan, swipe rechts = module links ervan (#19).
+//     In PHOTO: swipe omhoog/omlaag = volgende/vorige foto (in een lus).
 //   - Tap op knop in MENU -> BATTERY / VOLUME / COLOR / SETTINGS
 //   - Tap of swipe rechts in sub-scherm -> terug naar MENU
 //   - Swipe omhoog of rechts in MENU -> terug naar EYES
@@ -21,7 +26,9 @@
 #include "eye_engine.h"
 #include "i18n.h"
 #include "imu.h"
+#include "net.h"
 #include "pin_config.h"
+#include "photos.h"
 #include "power.h"
 #include "settings.h"
 #include "touch.h"
@@ -64,13 +71,12 @@ static constexpr float    PET_LOOK_RANGE        = 0.7f;
 // Rechterknop = BOOT (GPIO0, strapping pin: alleen als input met pull-up) (#6).
 static constexpr uint8_t  BOOT_BUTTON_PIN       = 0;
 static constexpr uint32_t BUTTON_DEBOUNCE_MS    = 30;
-static constexpr uint32_t CLOCK_SHOW_MS         = 5000;   // klok valt na 5 s terug naar het gezicht
 
 // AMOLED-bescherming (#14).
 static constexpr uint8_t  BRIGHTNESS_NORMAL     = 180;
 static constexpr uint8_t  BRIGHTNESS_DIM        = 40;
 static constexpr uint32_t DIM_AFTER_MS          = 2 * 60 * 1000;   // dimmen na 2 min idle
-static constexpr uint32_t MENU_IDLE_RETURN_MS   = 60 * 1000;       // menu -> ogen na 1 min
+static constexpr uint32_t MODULE_IDLE_RETURN_MS = 10 * 1000;       // elk module -> ogen na 10 s
 static constexpr uint32_t PIXEL_SHIFT_EVERY_MS  = 3 * 60 * 1000;   // rustpositie verschuiven
 static constexpr int16_t  PIXEL_SHIFT_MAX_PX    = 6;
 
@@ -99,6 +105,9 @@ enum class AppMode : uint8_t {
   LANGUAGE,
   ORIENTATION,
   CLOCK,        // grote klok + datum + seconde-ring (#6)
+  PHOTO,        // foto's uit LittleFS, verticaal swipen (#19)
+  WEATHER,      // weer via Wi-Fi + Open-Meteo (#21)
+  WIFI,         // Wi-Fi-instellingen + configuratie-portaal (#20)
 };
 
 static AppMode g_mode = AppMode::EYES;
@@ -106,7 +115,7 @@ static AppMode g_mode = AppMode::EYES;
 // --- Menu layout ----------------------------------------------------------
 
 enum class Icon : uint8_t {
-  BATTERY, VOLUME, COLOR, TIME, SETTINGS, LANGUAGE, ORIENTATION
+  BATTERY, VOLUME, COLOR, TIME, SETTINGS, LANGUAGE, ORIENTATION, WIFI
 };
 
 struct MenuButton {
@@ -128,11 +137,12 @@ static const MenuButton MENU_BUTTONS[4] = {
   { 346, 330, 130, 110, 0xC618, Icon::SETTINGS, i18n::T::MENU_SETTINGS, AppMode::SETTINGS },
 };
 
-// Instellingen-submenu: 3 tegels op een horizontale rij.
-static const MenuButton SETTINGS_BUTTONS[3] = {
-  {  93, 233, 130, 180, 0xFFE0, Icon::TIME,        i18n::T::MENU_TIME,        AppMode::TIME        },
-  { 233, 233, 130, 180, 0x07FF, Icon::LANGUAGE,    i18n::T::MENU_LANGUAGE,    AppMode::LANGUAGE    },
-  { 373, 233, 130, 180, 0xFD20, Icon::ORIENTATION, i18n::T::MENU_ORIENTATION, AppMode::ORIENTATION },
+// Instellingen-submenu: 4 tegels in de hoeken, zoals het hoofdmenu.
+static const MenuButton SETTINGS_BUTTONS[4] = {
+  { 120, 130, 130, 110, 0xFFE0, Icon::TIME,        i18n::T::MENU_TIME,        AppMode::TIME        },
+  { 346, 130, 130, 110, 0x07FF, Icon::LANGUAGE,    i18n::T::MENU_LANGUAGE,    AppMode::LANGUAGE    },
+  { 120, 330, 130, 110, 0xFD20, Icon::ORIENTATION, i18n::T::MENU_ORIENTATION, AppMode::ORIENTATION },
+  { 346, 330, 130, 110, 0x5EBF, Icon::WIFI,        i18n::T::MENU_WIFI,        AppMode::WIFI        },
 };
 
 static bool pointInButton(const TouchPoint& p, const MenuButton& b) {
@@ -154,8 +164,6 @@ static uint32_t g_emotion_duration_ms = 0;
 // slikt het swipe-event dat het loslaten na een aai-emotie kan opleveren.
 static bool g_petting              = false;
 
-// Moment waarop het klok-scherm geopend werd (auto-terug na CLOCK_SHOW_MS).
-static uint32_t g_clock_opened_ms  = 0;
 static bool g_suppress_touch_event = false;
 
 // Forward declaration (definitie staat verderop in het bestand).
@@ -170,11 +178,14 @@ static void triggerEmotion(Emotion e, uint32_t duration_ms, float rate) {
 
 static void noteInteraction() { g_last_interaction_ms = millis(); }
 
-// Klok-scherm openen; valt na CLOCK_SHOW_MS vanzelf terug naar het gezicht.
+// Klok-scherm openen (valt zoals elk module na MODULE_IDLE_RETURN_MS
+// zonder interactie terug naar het gezicht).
 static void openClock() {
-  g_mode            = AppMode::CLOCK;
-  g_clock_opened_ms = millis();
+  g_mode = AppMode::CLOCK;
 }
+
+// Index van de getoonde foto in het PHOTO-scherm (#19).
+static size_t g_photo_index = 0;
 
 // Laatst gelezen AXP2101-status. Wordt elke 1.5 s ververst door
 // tickPowerEvents(); loop() en het batterij-scherm lezen deze cache i.p.v.
@@ -307,6 +318,13 @@ static void drawOrientationIcon(int16_t cx, int16_t cy, uint16_t color) {
   gfx->fillTriangle(cx + 5, cy + 26, cx + 12, cy + 21, cx + 12, cy + 30, color);
 }
 
+static void drawWifiIcon(int16_t cx, int16_t cy, uint16_t color) {
+  // Drie bogen (bovenkant) + stip; 270 graden = recht omhoog.
+  gfx->fillArc(cx, cy + 16, 34, 28, 225, 315, color);
+  gfx->fillArc(cx, cy + 16, 22, 16, 225, 315, color);
+  gfx->fillCircle(cx, cy + 14, 5, color);
+}
+
 static void drawIcon(Icon icon, int16_t cx, int16_t cy, uint16_t color) {
   switch (icon) {
     case Icon::BATTERY:     drawBatteryIcon(cx, cy, color);     break;
@@ -316,6 +334,7 @@ static void drawIcon(Icon icon, int16_t cx, int16_t cy, uint16_t color) {
     case Icon::SETTINGS:    drawSettingsIcon(cx, cy, color);    break;
     case Icon::LANGUAGE:    drawLanguageIcon(cx, cy, color);    break;
     case Icon::ORIENTATION: drawOrientationIcon(cx, cy, color); break;
+    case Icon::WIFI:        drawWifiIcon(cx, cy, color);        break;
   }
 }
 
@@ -350,8 +369,6 @@ static void renderMenu() {
 
 static void renderSettings() {
   gfx->fillScreen(0x0000);
-  drawCenteredText(i18n::t(i18n::T::TITLE_SETTINGS), 60, 3, 0xFFFF);
-
   for (const auto& b : SETTINGS_BUTTONS) {
     const int16_t icon_cy  = b.cy - 18;
     const int16_t label_cy = b.cy + 28;
@@ -359,7 +376,9 @@ static void renderSettings() {
     drawButtonLabel(i18n::t(b.label_key), b.cx, label_cy);
   }
 
-  drawCenteredText(i18n::t(i18n::T::HINT_SWIPE_BACK), 400, 2, 0x8410);
+  // Titel + terug-hint in de vrije band tussen de twee rijen tegels.
+  drawCenteredText(i18n::t(i18n::T::TITLE_SETTINGS), 212, 3, 0xFFFF);
+  drawCenteredText(i18n::t(i18n::T::HINT_SWIPE_BACK), 254, 2, 0x8410);
 }
 
 // --- Language picker -----------------------------------------------------
@@ -706,9 +725,14 @@ static void handleEyesInput(TouchEvent te) {
     g_mode = AppMode::MENU;
     return;
   }
-  // Klok: swipe naar links -- de klok "ligt" rechts van het gezicht (#6).
+  // Carrousel PHOTO | EYES | CLOCK (#6, #19): de klok ligt rechts van het
+  // gezicht (swipe links), de foto's links ervan (swipe rechts).
   if (te == TouchEvent::SWIPE_LEFT) {
     openClock();
+    return;
+  }
+  if (te == TouchEvent::SWIPE_RIGHT) {
+    g_mode = AppMode::PHOTO;
     return;
   }
 
@@ -1044,6 +1068,8 @@ void setup() {
   audio.setVolume(settings.volume());   // pas opgeslagen volume toe
   if (!power_mgr.begin())  Serial.println("doorgaan zonder power-info");
   if (!clock_rtc.begin())  Serial.println("doorgaan zonder RTC");
+  photos::begin();
+  net::begin();
 
   // Als er na RTC-init nog geen plausibele tijd is, zet een werkbare default.
   {
@@ -1240,10 +1266,269 @@ static void renderClock() {
 }
 
 static void handleClockInput(TouchEvent te) {
+  // Carrousel: rechts van de klok ligt het weer (#21).
+  if (te == TouchEvent::SWIPE_LEFT) {
+    g_mode = AppMode::WEATHER;
+    return;
+  }
   // Terug naar de ogen: swipe naar rechts (tegenhanger van openen) of een tik.
   if (te == TouchEvent::SWIPE_RIGHT || te == TouchEvent::SINGLE_TAP ||
       te == TouchEvent::DOUBLE_TAP) {
     g_mode = AppMode::EYES;
+  }
+}
+
+// Foto's (#19): omhoog = volgende, omlaag = vorige, in een lus.
+// Carrousel: swipe rechts = weer (lus), swipe links = gezicht.
+static void handlePhotoInput(TouchEvent te) {
+  const size_t n = photos::count();
+  switch (te) {
+    case TouchEvent::SWIPE_UP:
+      if (n) g_photo_index = (g_photo_index + 1) % n;
+      break;
+    case TouchEvent::SWIPE_DOWN:
+      if (n) g_photo_index = (g_photo_index + n - 1) % n;
+      break;
+    case TouchEvent::SWIPE_RIGHT:
+      g_mode = AppMode::WEATHER;
+      break;
+    case TouchEvent::SWIPE_LEFT:
+      g_mode = AppMode::EYES;
+      break;
+    default:
+      break;
+  }
+}
+
+// --- Weer (#21) ---------------------------------------------------------------
+// Carrousel: swipe rechts = klok, swipe links = foto's (lus).
+static void handleWeatherInput(TouchEvent te) {
+  if (te == TouchEvent::SWIPE_RIGHT)     openClock();
+  else if (te == TouchEvent::SWIPE_LEFT) g_mode = AppMode::PHOTO;
+}
+
+static constexpr uint16_t WX_SUN   = 0xFE60;
+static constexpr uint16_t WX_MOON  = 0xEF7B;
+static constexpr uint16_t WX_CLOUD = 0xC618;
+static constexpr uint16_t WX_DARK  = 0x7BEF;
+static constexpr uint16_t WX_RAIN  = 0x3D7F;
+static constexpr uint16_t WX_BOLT  = 0xFFE0;
+
+static void drawCloud(int16_t cx, int16_t cy, int16_t s, uint16_t c) {
+  gfx->fillCircle(cx - s * 45 / 100, cy + s * 10 / 100, s * 35 / 100, c);
+  gfx->fillCircle(cx + s *  5 / 100, cy - s * 15 / 100, s * 50 / 100, c);
+  gfx->fillCircle(cx + s * 50 / 100, cy + s * 10 / 100, s * 35 / 100, c);
+  gfx->fillRoundRect(cx - s * 80 / 100, cy + s * 5 / 100, s * 165 / 100,
+                     s * 40 / 100, s * 20 / 100, c);
+}
+
+static void drawSun(int16_t cx, int16_t cy, int16_t r, uint16_t c) {
+  gfx->fillCircle(cx, cy, r, c);
+  for (int i = 0; i < 8; i++) {
+    const float a = i * (float)M_PI / 4.0f;
+    gfx->fillCircle(cx + (int16_t)lroundf(cosf(a) * (r + 14)),
+                    cy + (int16_t)lroundf(sinf(a) * (r + 14)), 4, c);
+  }
+}
+
+static void drawMoon(int16_t cx, int16_t cy, int16_t r) {
+  gfx->fillCircle(cx, cy, r, WX_MOON);
+  gfx->fillCircle(cx + r / 2, cy - r / 3, r, 0x0000);   // sikkel
+}
+
+// WMO-weercode -> icoon (https://open-meteo.com/en/docs, "WMO Weather interpretation codes").
+static void drawWeatherIcon(int16_t code, bool is_day, int16_t cx, int16_t cy) {
+  const bool rain  = (code >= 51 && code <= 67) || (code >= 80 && code <= 82);
+  const bool snow  = (code >= 71 && code <= 77) || code == 85 || code == 86;
+  const bool storm = code >= 95;
+  if (code == 0) {
+    if (is_day) drawSun(cx, cy, 30, WX_SUN); else drawMoon(cx, cy, 34);
+  } else if (code == 1 || code == 2) {
+    if (is_day) drawSun(cx + 22, cy - 18, 22, WX_SUN); else drawMoon(cx + 22, cy - 18, 24);
+    drawCloud(cx - 8, cy + 14, 56, WX_CLOUD);
+  } else if (code == 45 || code == 48) {
+    for (int i = 0; i < 3; i++) {
+      drawPill(cx - 50 + (i % 2) * 14, cy - 26 + i * 22, 86, 10, WX_CLOUD);
+    }
+  } else if (rain || snow || storm) {
+    drawCloud(cx, cy - 12, 60, storm ? WX_DARK : WX_CLOUD);
+    for (int i = -1; i <= 1; i++) {
+      const int16_t x = cx + i * 24;
+      if (snow) {
+        gfx->fillCircle(x, cy + 34, 5, 0xFFFF);
+        gfx->fillCircle(x - 10, cy + 50, 4, 0xFFFF);
+      } else if (rain) {
+        gfx->fillTriangle(x, cy + 24, x - 6, cy + 40, x + 6, cy + 40, WX_RAIN);
+        gfx->fillCircle(x, cy + 41, 6, WX_RAIN);
+      }
+    }
+    if (storm) {
+      gfx->fillTriangle(cx + 4, cy + 14, cx - 16, cy + 46, cx + 2, cy + 42, WX_BOLT);
+      gfx->fillTriangle(cx + 2, cy + 38, cx - 4, cy + 70, cx + 16, cy + 36, WX_BOLT);
+    }
+  } else {   // 3 = bewolkt, en onbekende codes
+    drawCloud(cx, cy, 64, WX_CLOUD);
+  }
+}
+
+// Temperatuur in graden: tekst + een kleine ring als graden-teken.
+static void drawDegreeText(int16_t cx, int16_t cy, int16_t value, uint8_t size,
+                           uint16_t color) {
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d", value);
+  const int16_t text_w = (int16_t)strlen(buf) * 6 * size;
+  const int16_t ring_r = size + 1;
+  const int16_t total  = text_w + size * 2 + ring_r * 2;
+  const int16_t x0     = cx - total / 2;
+  gfx->setTextSize(size);
+  gfx->setTextColor(color);
+  gfx->setCursor(x0, cy - 4 * size);
+  gfx->print(buf);
+  const int16_t rx = x0 + text_w + size + ring_r, ry = cy - 4 * size + ring_r;
+  gfx->drawCircle(rx, ry, ring_r, color);
+  gfx->drawCircle(rx, ry, ring_r - 1, color);
+}
+
+static void renderWeather() {
+  gfx->fillScreen(0x0000);
+  const net::Weather w = net::weather();
+  if (!w.valid) {
+    drawCloud(LCD_WIDTH / 2, 160, 64, WX_DARK);
+    drawCenteredText(i18n::t(i18n::T::WEATHER_NONE), 270, 3, 0xFFFF);
+    drawCenteredText(i18n::t(i18n::T::WEATHER_HINT), 315, 2, 0x8410);
+    return;
+  }
+  const bool stale = time(nullptr) - w.updated > 3 * 3600;
+  const uint16_t main_col = stale ? 0x8410 : 0xFFFF;
+
+  drawWeatherIcon(w.code, w.is_day, LCD_WIDTH / 2, 125);
+
+  // Grote temperatuur in dezelfde pil-cijfers als de klok.
+  const int16_t t   = (int16_t)lroundf(w.temp);
+  const int16_t mag = t < 0 ? -t : t;
+  const uint8_t nd  = mag >= 10 ? 2 : 1;
+  const int16_t minus_w = t < 0 ? 40 + CLOCK_PAIR_GAP : 0;
+  const int16_t ring_r  = 12;
+  const int16_t total_w = minus_w + nd * CLOCK_DIGIT_W + (nd - 1) * CLOCK_PAIR_GAP + 10 + 2 * ring_r;
+  int16_t x = LCD_WIDTH / 2 - total_w / 2;
+  const int16_t y0 = 200;
+  if (t < 0) {
+    drawPill(x, y0 + CLOCK_DIGIT_H / 2 - CLOCK_STROKE / 2, 40, CLOCK_STROKE, main_col);
+    x += minus_w;
+  }
+  if (nd == 2) {
+    drawSegDigit(x, y0, (uint8_t)((mag / 10) % 10), main_col);
+    x += CLOCK_DIGIT_W + CLOCK_PAIR_GAP;
+  }
+  drawSegDigit(x, y0, (uint8_t)(mag % 10), main_col);
+  x += CLOCK_DIGIT_W + 10;
+  for (int16_t r = ring_r; r > ring_r - 5; r--) {
+    gfx->drawCircle(x + ring_r, y0 + ring_r, r, getGlobalEyeColor());
+  }
+
+  // Min / max van vandaag: blauw driehoekje omlaag, rood omhoog.
+  const int16_t my = 362;
+  gfx->fillTriangle(140, my - 8, 156, my - 8, 148, my + 6, 0x3D7F);
+  drawDegreeText(196, my, (int16_t)lroundf(w.tmin), 3, 0xFFFF);
+  gfx->fillTriangle(262, my + 6, 278, my + 6, 270, my - 8, 0xF9A6);
+  drawDegreeText(318, my, (int16_t)lroundf(w.tmax), 3, 0xFFFF);
+
+  // Plaats (of "offline" als de data oud zijn).
+  const net::Status st = net::status();
+  char line[28];
+  if (stale) strlcpy(line, i18n::t(i18n::T::WEATHER_STALE), sizeof(line));
+  else       strlcpy(line, st.city, sizeof(line));
+  drawCenteredText(line, 408, 2, 0x9CD3);
+}
+
+// --- Wi-Fi-instellingen (#20) ---------------------------------------------------
+static constexpr int16_t WIFI_BTN_CX = LCD_WIDTH / 2;
+static constexpr int16_t WIFI_BTN_CY = 330;
+static constexpr int16_t WIFI_BTN_W  = 230;
+static constexpr int16_t WIFI_BTN_H  = 60;
+
+static void drawWifiButton(const char* label, uint16_t bg) {
+  gfx->fillRoundRect(WIFI_BTN_CX - WIFI_BTN_W / 2, WIFI_BTN_CY - WIFI_BTN_H / 2,
+                     WIFI_BTN_W, WIFI_BTN_H, WIFI_BTN_H / 2, bg);
+  const int16_t tw = (int16_t)strlen(label) * 18;
+  gfx->setTextSize(3);
+  gfx->setTextColor(0x0000);
+  gfx->setCursor(WIFI_BTN_CX - tw / 2, WIFI_BTN_CY - 12);
+  gfx->print(label);
+}
+
+static void renderWifiScreen() {
+  gfx->fillScreen(0x0000);
+  const net::Status st = net::status();
+  drawWifiIcon(LCD_WIDTH / 2, 62, 0x5EBF);
+  drawCenteredText(i18n::t(i18n::T::MENU_WIFI), 112, 3, 0xFFFF);
+
+  if (st.state == net::State::PORTAL) {
+    drawCenteredText(i18n::t(i18n::T::WIFI_ON_PHONE), 158, 2, 0x9CD3);
+    drawCenteredText(st.ap_name, 192, 3, 0xFFFF);
+    drawCenteredText(i18n::t(i18n::T::WIFI_PASSWORD), 228, 2, 0x9CD3);
+    drawCenteredText(st.ap_pass, 260, 3, 0xFD20);
+    drawCenteredText(i18n::t(i18n::T::WIFI_THEN_OPEN), 292, 2, 0x8410);
+    // Knop iets lager zodat de instructies ruimte hebben.
+    gfx->fillRoundRect(WIFI_BTN_CX - 100, 345, 200, 50, 25, 0x4208);
+    const char* c = i18n::t(i18n::T::WIFI_CANCEL);
+    gfx->setTextSize(2);
+    gfx->setTextColor(0xFFFF);
+    gfx->setCursor(WIFI_BTN_CX - (int16_t)strlen(c) * 6, 362);
+    gfx->print(c);
+    return;
+  }
+
+  if (st.state == net::State::NOT_CONFIGURED) {
+    drawCenteredText(i18n::t(i18n::T::WIFI_NOT_SET), 190, 2, 0x8410);
+  } else {
+    drawCenteredText(st.ssid, 165, 2, 0xFFFF);
+    char line[32];
+    uint16_t col = 0x8410;
+    if (st.state == net::State::CONNECTING) {
+      strlcpy(line, i18n::t(i18n::T::WIFI_CONNECTING), sizeof(line));
+    } else if (st.last_ok && st.last_sync) {
+      struct tm tm_v;
+      localtime_r(&st.last_sync, &tm_v);
+      snprintf(line, sizeof(line), "%s %02d:%02d", i18n::t(i18n::T::WIFI_SYNCED),
+               tm_v.tm_hour, tm_v.tm_min);
+      col = 0x07E0;
+    } else if (!st.last_ok && st.last_sync == 0 && st.city[0] == '\0') {
+      strlcpy(line, i18n::t(i18n::T::WIFI_WAITING), sizeof(line));
+    } else {
+      strlcpy(line, i18n::t(i18n::T::WIFI_FAILED), sizeof(line));
+      col = 0xF9A6;
+    }
+    drawCenteredText(line, 200, 2, col);
+    if (st.city[0]) drawCenteredText(st.city, 235, 2, 0x9CD3);
+  }
+  drawWifiButton(i18n::t(i18n::T::WIFI_SETUP), 0xFD20);
+  drawCenteredText(i18n::t(i18n::T::HINT_SWIPE_BACK), 400, 2, 0x8410);
+}
+
+static void handleWifiInput(TouchEvent te) {
+  const bool portal = net::status().state == net::State::PORTAL;
+  if (te == TouchEvent::SWIPE_RIGHT) {
+    if (portal) net::stopPortal();
+    g_mode = AppMode::SETTINGS;
+    return;
+  }
+  if (te != TouchEvent::SINGLE_TAP) return;
+  const TouchPoint p = touch.lastTapPoint();
+  if (!p.valid) return;
+  if (portal) {
+    if (p.y >= 330 && p.y <= 410) net::stopPortal();   // "Annuler"
+  } else if (abs(p.x - WIFI_BTN_CX) <= WIFI_BTN_W / 2 &&
+             abs(p.y - WIFI_BTN_CY) <= WIFI_BTN_H / 2 + 10) {
+    net::startPortal();
+  }
+}
+
+// Een foto tekenen; zonder foto's een korte uitleg.
+static void renderPhoto() {
+  gfx->fillScreen(0x0000);
+  if (photos::count() == 0 || !photos::draw(gfx, g_photo_index)) {
+    drawCenteredText(i18n::t(i18n::T::PHOTO_NONE), LCD_HEIGHT / 2, 3, 0x9CD3);
   }
 }
 
@@ -1350,8 +1635,9 @@ static void tickPetting(uint32_t now) {
 //   - dimmen na DIM_AFTER_MS zonder interactie, terug bij de eerste interactie
 //     (touch, knop, pickup, clap, USB-event: alles wat noteInteraction() of
 //     triggerEmotion() aanroept);
-//   - een menu dat MENU_IDLE_RETURN_MS openstaat valt terug naar de ogen
-//     (statische menu's branden het snelst in). De klok gaat al na 5 s terug;
+//   - elk module (klok, foto's, menu's) valt na MODULE_IDLE_RETURN_MS zonder
+//     interactie terug naar de ogen (home); statische schermen branden ook
+//     het snelst in;
 //   - elke PIXEL_SHIFT_EVERY_MS verschuift de rustpositie van de ogen een paar
 //     pixels (traag glijdend, zie EyeEngine::setBaseOffset).
 static void tickScreenSaver(uint32_t now) {
@@ -1365,14 +1651,11 @@ static void tickScreenSaver(uint32_t now) {
     Serial.printf("[scherm] %s\n", dimmed ? "gedimd" : "normaal");
   }
 
-  // Klok: altijd na CLOCK_SHOW_MS terug naar het gezicht (#6).
-  if (g_mode == AppMode::CLOCK && millis() - g_clock_opened_ms >= CLOCK_SHOW_MS) {
-    g_mode = AppMode::EYES;
-  }
-
-  if (g_mode != AppMode::EYES && g_mode != AppMode::CLOCK &&
-      idle >= MENU_IDLE_RETURN_MS) {
-    Serial.println("[scherm] menu idle -> ogen");
+  // Uitzondering: het Wi-Fi-portaal; dan staat de gebruiker op zijn telefoon.
+  const bool portal_open = g_mode == AppMode::WIFI &&
+                           net::status().state == net::State::PORTAL;
+  if (g_mode != AppMode::EYES && !portal_open && idle >= MODULE_IDLE_RETURN_MS) {
+    Serial.println("[scherm] module idle -> ogen");
     g_mode = AppMode::EYES;   // tijd staat al in de RTC (handleTimeTap)
   }
 
@@ -1407,8 +1690,14 @@ static void tickSerialCommands() {
       settings.setPupilStyle(on);
       emotions.refresh(0.2f);
       Serial.printf("[pupil] shiba-ogen %s\n", on ? "aan" : "uit");
+    } else if (strcmp(line, "wifi sync") == 0) {
+      net::requestSync();
+      Serial.println("[net] sync gevraagd");
+    } else if (strcmp(line, "wifi portal") == 0) {
+      net::startPortal();
+      g_mode = AppMode::WIFI;
     } else if (line[0] != '\0') {
-      Serial.println("[cmd] onbekend; gebruik: pupil on | pupil off");
+      Serial.println("[cmd] onbekend; gebruik: pupil on|off, wifi sync, wifi portal");
     }
   }
 }
@@ -1510,6 +1799,16 @@ static uint32_t menuScreenKey() {
       mix(static_cast<uint32_t>(time(nullptr)));
       mix(getGlobalEyeColor());
       break;
+    case AppMode::PHOTO:
+      mix(static_cast<uint32_t>(g_photo_index));
+      break;
+    case AppMode::WEATHER:
+    case AppMode::WIFI:
+      // Nieuwe data of status uit de net-task; per minuut voor "offline"/tijd.
+      mix(net::version());
+      mix(static_cast<uint32_t>(time(nullptr) / 60));
+      mix(getGlobalEyeColor());
+      break;
     default:
       break;   // MENU / SETTINGS / LANGUAGE / ORIENTATION: taal + rotatie volstaan
   }
@@ -1526,6 +1825,8 @@ void loop() {
   settings.tick(now);
   tickSerialCommands();
   tickBootButton(now);
+  // NTP heeft de systeemtijd gezet: RTC hier schrijven (I2C-bus is van loop()).
+  if (net::takeRtcSavePending()) clock_rtc.saveSystemTimeToRtc();
 
   // Interactie-activiteit detecteren voor het deep-sleep timeout.
   if (imu.peekEvent() != MotionEvent::NONE || touch.peekEvent() != TouchEvent::NONE ||
@@ -1580,6 +1881,9 @@ void loop() {
         case AppMode::MENU:     handleMenuInput(te);         break;
         case AppMode::SETTINGS: handleSettingsMenuInput(te); break;
         case AppMode::CLOCK:    handleClockInput(te);        break;
+        case AppMode::PHOTO:    handlePhotoInput(te);        break;
+        case AppMode::WEATHER:  handleWeatherInput(te);      break;
+        case AppMode::WIFI:     handleWifiInput(te);         break;
         default:                handleSubscreenInput(te);    break;
       }
     }
@@ -1648,6 +1952,9 @@ void loop() {
         case AppMode::LANGUAGE:    renderLanguageScreen();    break;
         case AppMode::ORIENTATION: renderOrientationScreen(); break;
         case AppMode::CLOCK:       renderClock();             break;
+        case AppMode::PHOTO:       renderPhoto();             break;
+        case AppMode::WEATHER:     renderWeather();           break;
+        case AppMode::WIFI:        renderWifiScreen();        break;
         case AppMode::EYES:        break;   // hierboven afgehandeld
       }
       gfx->flush();
