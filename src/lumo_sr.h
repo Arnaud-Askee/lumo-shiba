@@ -73,6 +73,9 @@ typedef struct {
 } lumo_sr_stats_t;
 void lumo_sr_get_stats(lumo_sr_stats_t *out);
 void lumo_sr_reset_peak(void);
+// Detectiedrempel van MultiNet (0.0..0.9999). Lager = gevoeliger, ook voor
+// verkeerde woorden. Geeft het resultaat van set_det_threshold terug.
+int lumo_sr_set_threshold(float thr);
 // Diagnose: per zin de fonemen van g2p + eventuele fouten van commands_update.
 const char *lumo_sr_debug_text(void);
 

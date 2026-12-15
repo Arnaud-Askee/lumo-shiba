@@ -71,6 +71,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   String? _lastId;
   String _status = 'Recherche de Lumo…';
   bool _connecting = false;
+  Timer? _retry;
 
   @override
   void initState() {
@@ -80,6 +81,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
   @override
   void dispose() {
+    _retry?.cancel();
     _scan?.cancel();
     super.dispose();
   }
@@ -109,6 +111,14 @@ class _ConnectScreenState extends State<ConnectScreen> {
     if (last != null) {
       final name = prefs.getString(_lastNameKey) ?? 'Lumo';
       _connectTo(last, name);
+      // Tant qu'on cherche : retenter la connexion directe (le chien relié au
+      // relais, ou qui redémarre, n'apparaît pas dans la recherche).
+      _retry = Timer.periodic(const Duration(seconds: 10), (_) {
+        final id = _lastId;
+        if (mounted && !_connecting && id != null) {
+          _connectTo(id, prefs.getString(_lastNameKey) ?? 'Lumo');
+        }
+      });
     }
   }
 

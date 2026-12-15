@@ -309,12 +309,13 @@ static void audio_detect_task(void *arg) {
         lumo_sr_set_mode(SR_MODE_OFF);
         esp_mn_results_t *mn_result = g_sr_data->multinet->get_results(g_sr_data->model_data);
         for (int i = 0; i < mn_result->num; i++) {
-          log_d("TOP %d, command_id: %d, phrase_id: %d, probability: %f", i + 1, mn_result->command_id[i], mn_result->phrase_id[i], mn_result->prob[i]);
+          // Zichtbaar (info) om verwarring tussen commando's te diagnosticeren.
+          log_i("TOP %d: cmd %d phrase %d p=%.3f", i + 1, mn_result->command_id[i], mn_result->phrase_id[i], mn_result->prob[i]);
         }
 
         int sr_command_id = mn_result->command_id[0];
         int sr_phrase_id = mn_result->phrase_id[0];
-        log_d("Detected command_id : %d, phrase_id: %d, string: %s, raw_string: %s", sr_command_id, sr_phrase_id, mn_result->string, mn_result->raw_string);
+        log_i("gehoord: '%s' (raw '%s')", mn_result->string, mn_result->raw_string);
         sr_result_t result = {
           .wakenet_mode = WAKENET_NO_DETECT,
           .state = mn_state,
@@ -430,6 +431,10 @@ esp_err_t lumo_sr_start(
 
   // Load commands
   esp_mn_error_t *err_id = esp_mn_commands_update();
+  // Lagere detectiedrempel: "balade" en "meteo" (Franse woorden voor een
+  // Engels model) kwamen met p = 0.05..0.14 binnen en werden anders genegeerd.
+  // Valse treffers zijn geen probleem: commando's tellen alleen na "Vulk".
+  g_sr_data->multinet->set_det_threshold(g_sr_data->model_data, 0.05f);
   if (err_id) {
     for (int i = 0; i < err_id->num; i++) {
       log_e("err cmd id:%d", err_id->phrases[i]->command_id);
@@ -525,3 +530,8 @@ void lumo_sr_get_stats(lumo_sr_stats_t *out) {
 }
 
 void lumo_sr_reset_peak(void) { g_stats.out_peak = 0; }
+
+int lumo_sr_set_threshold(float thr) {
+  if (!g_sr_data || !g_sr_data->multinet || !g_sr_data->model_data) return -1;
+  return g_sr_data->multinet->set_det_threshold(g_sr_data->model_data, thr);
+}

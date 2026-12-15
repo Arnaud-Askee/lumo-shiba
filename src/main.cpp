@@ -1299,6 +1299,36 @@ void setup() {
 // NEUTRAL. Wordt door tickPowerEvents bijgehouden.
 static bool g_battery_low = false;
 
+// Thermische bescherming: de AXP2101 (lader) zit vlak bij de accu. Een
+// defecte SD-kaart liet de print ooit oververhitten tot het PLA smolt.
+//   > 60 C: niet meer laden en de helderheid beperken
+//   < 50 C: weer normaal
+//   > 75 C: diepe slaap (alleen nog wakker via aanraken)
+static bool g_thermal_hot = false;
+static void goToDeepSleep();
+
+static void tickThermal(uint32_t now) {
+  static uint32_t last = 0;
+  if (now - last < 5000) return;
+  last = now;
+  const float t = power_mgr.temperature();
+  if (isnan(t)) return;
+  if (t > 75.0f) {
+    Serial.printf("[temp] %.1f C: TE HEET -> slaap\n", t);
+    power_mgr.setCharging(false);
+    goToDeepSleep();
+  }
+  if (!g_thermal_hot && t > 60.0f) {
+    g_thermal_hot = true;
+    power_mgr.setCharging(false);
+    Serial.printf("[temp] %.1f C: warm -> laden uit, scherm gedimd\n", t);
+  } else if (g_thermal_hot && t < 50.0f) {
+    g_thermal_hot = false;
+    power_mgr.setCharging(true);
+    Serial.printf("[temp] %.1f C: weer normaal\n", t);
+  }
+}
+
 // Power-events: USB unplug -> SCARED, USB plug -> LOVE (hartjes), en
 // permanent SLEEPY zolang de accu onder BATTERY_LOW_PERCENT zit.
 static void tickPowerEvents(uint32_t now) {
@@ -2305,7 +2335,8 @@ static void tickScreenSaver(uint32_t now) {
     dimmed = want_dim;
     Serial.printf("[scherm] %s\n", dimmed ? "gedimd" : "normaal");
   }
-  const uint8_t b = settings.brightness();
+  uint8_t b = settings.brightness();
+  if (g_thermal_hot && b > 80) b = 80;   // warm: minder stroom voor het scherm
   const uint8_t target = dimmed ? (b < BRIGHTNESS_DIM ? b : BRIGHTNESS_DIM) : b;
   if (target != applied) {
     applied = target;
@@ -2357,8 +2388,13 @@ static void tickSerialCommands() {
       voice::printStatus();
     } else if (strcmp(line, "rec") == 0) {
       voice::record();
+    } else if (strcmp(line, "temp") == 0) {
+      power_mgr.printDiag();
     } else if (strcmp(line, "mem") == 0) {
       printMem();
+    } else if (strncmp(line, "thr ", 4) == 0) {
+      const float thr = atof(line + 4);
+      Serial.printf("[voice] drempel %.3f -> %d\n", thr, lumo_sr_set_threshold(thr));
     } else if (strcmp(line, "phon") == 0) {
       Serial.print(lumo_sr_debug_text());
     } else if (strcmp(line, "walk") == 0) {
@@ -2520,6 +2556,7 @@ void loop() {
   imu.tick(now);
   touch.tick(now);
   tickPowerEvents(now);
+  tickThermal(now);
   tickIdleLook(now);
   settings.tick(now);
   tickSerialCommands();

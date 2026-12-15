@@ -14,6 +14,12 @@ class Power {
  public:
   bool begin();
   PowerStatus read();
+  // Seriele diagnose "temp": temperaturen, laadstatus en laadstroom.
+  void printDiag();
+  // Temperatuur van de AXP2101 (graden C), NAN als onbekend.
+  float temperature();
+  // Laden aan/uit (thermische bescherming).
+  void setCharging(bool on);
 
  private:
   bool _ready = false;
