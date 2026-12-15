@@ -1,0 +1,12 @@
+# Lumo (#16, #19): esp_sr_16.csv with the speech "model" partition placed
+# BEFORE the LittleFS photo partition. PlatformIO's uploadfs writes to the
+# LAST spiffs/littlefs partition of the table, so the photos must come last;
+# ESP-SR finds its partition by the label "model". NVS stays at 0x9000.
+# Name,   Type, SubType, Offset,   Size,
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x300000,
+app1,     app,  ota_1,   0x310000, 0x300000,
+model,    data, spiffs,  0x610000, 0x3E0000,
+spiffs,   data, spiffs,  0x9F0000, 0x600000,
+coredump, data, coredump,0xFF0000, 0x10000,

@@ -42,10 +42,19 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 **Reactive interaction**
 - Touch gestures: tap, double-tap, swipe, tap-spam detection
 - Petting: keep a finger on the screen and stroke — the eyes follow your finger, Lumo gets happy, then heart-eyed
-- Pickup detection via 6-axis IMU — Lumo gets startled when lifted
+- Pickup detection via 6-axis IMU — Lumo gets startled when lifted (eyes only, no bark)
 - Clap detection via the onboard microphones
 - USB plug/unplug events trigger emotion changes
 - Battery-aware mood — Lumo gets sleepy when low on power
+
+**Voice commands** (on-device, offline — Espressif ESP-SR MultiNet)
+- Call him **« Vulk »**: a thin ring in the eye color lights up around the screen and he stares at you; for 10 s he listens for one command:
+  - **« Stick »** — three bones orbit his head for 5 s
+  - **« Câlin »** — an avalanche of hearts for 5 s
+  - **« Balade »** (or « promenade ») — a shiba walks along a path for 8 s
+  - **« Photos »**, **« Quelle heure »** / « heure », **« Météo »** — open that screen
+- Commands without « Vulk » first are ignored. The model is English: French words are listed as several English-like spellings in `src/voice.cpp` — add your own variants there
+- Serial commands: `voice` (status), `phon` (phonemes per phrase), `walk`, `rec` (3 s raw mic dump)
 
 **Swipe carousel** — Photos | Eyes | Clock | Weather, in a loop: swipe left or right to move between them. Every screen returns to the eyes after 10 s without interaction.
 
@@ -132,6 +141,12 @@ cd Lumo
 # Build & flash
 pio run -t upload
 
+# Once: speech model (ESP-SR, ~4 MB) into its own partition
+pio run -t uploadmodel
+
+# Optional: your photos (data/photos/) into the file system
+pio run -t uploadfs
+
 # Monitor serial output
 pio device monitor --baud 115200
 ```
@@ -157,6 +172,8 @@ Most behavior is tweakable without recompiling — through the on-device menus o
 | Dim after idle / menu back to eyes | `src/main.cpp` | 2 min / 1 min |
 | Eye style (shiba / original) | Serial console: `pupil on` / `pupil off` | Shiba |
 | Clap detection threshold | `src/audio.cpp` | 8000 |
+| Voice command words | `src/voice.cpp` | see Voice commands |
+| Listening time after « Vulk » | `src/main.cpp` | 10 s |
 
 Adding new languages, emotions, or eye styles is straightforward — see the structure of `src/lang/`, `src/emotion.cpp`, and `src/eye_engine.cpp` respectively.
 
@@ -168,6 +185,7 @@ Adding new languages, emotions, or eye styles is straightforward — see the str
 - ✅ Eye rendering engine with 7 emotions and 2 eye styles
 - ✅ Touch, tap-spam, pickup, USB events
 - ✅ Clap detection via onboard mics
+- ✅ Offline voice commands (« Vulk » + Stick, Câlin, Balade, Photos, Heure, Météo)
 - ✅ Audio reactions through onboard speaker
 - ✅ On-device menus (status, volume, eye color, settings)
 - ✅ Configurable orientation, language, date and time
@@ -177,7 +195,6 @@ Adding new languages, emotions, or eye styles is straightforward — see the str
 
 **Planned**
 - Tilt-to-look using the gyroscope
-- Wi-Fi provisioning + NTP time sync
 - OTA firmware updates
 - Web-based configuration portal
 - Support for additional Waveshare AMOLED boards
@@ -214,7 +231,7 @@ Lumo stands on the shoulders of:
 - [**Waveshare**](https://www.waveshare.com/) — for the ESP32-S3-Touch-AMOLED-1.75 hardware and reference drivers
 - [**Arduino_GFX**](https://github.com/moononournation/Arduino_GFX) by moononournation — graphics library
 - [**SensorLib**](https://github.com/lewisxhe/SensorLib) and [**XPowersLib**](https://github.com/lewisxhe/XPowersLib) by lewisxhe — IMU and power management
-- [**Espressif**](https://www.espressif.com/) — for the ESP32-S3 chip and the IDF
+- [**Espressif**](https://www.espressif.com/) — for the ESP32-S3 chip and the IDF, and [ESP-SR](https://github.com/espressif/esp-sr) (speech recognition; `src/lumo_sr.c` is adapted from Arduino-ESP32's `esp32-hal-sr`)
 - [**pioarduino**](https://github.com/pioarduino/platform-espressif32) — PlatformIO platform fork supporting Arduino-ESP32 v3.x
 - [**RoboEyes**](https://github.com/FluxGarage/RoboEyes) by FluxGarage — conceptual inspiration for the emotion-driven eye system
 - [**ESP Web Tools**](https://esphome.github.io/esp-web-tools/) — browser-based flashing

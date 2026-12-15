@@ -7,7 +7,6 @@
 #include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <esp_sntp.h>
 #include <math.h>
 #include <sys/time.h>
@@ -17,7 +16,7 @@ namespace {
 
 constexpr uint32_t SYNC_EVERY_MS       = 30UL * 60 * 1000;   // weer + tijd elke 30 min
 constexpr uint32_t RETRY_MS            = 5UL * 60 * 1000;    // na een mislukte sync
-constexpr uint32_t FIRST_SYNC_DELAY_MS = 5000;               // na boot
+constexpr uint32_t FIRST_SYNC_DELAY_MS = 20000;  // na boot: eerst ESP-SR laten initialiseren (intern RAM)
 constexpr uint32_t CONNECT_TIMEOUT_MS  = 15000;
 constexpr uint32_t NTP_TIMEOUT_MS      = 8000;
 constexpr uint32_t PORTAL_TIMEOUT_MS   = 5UL * 60 * 1000;    // portaal sluit vanzelf
@@ -133,17 +132,16 @@ bool fetchWeather() {
   if (isnan(g_lat) || isnan(g_lon)) return false;
   char url[256];
   snprintf(url, sizeof(url),
-           "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
+           "http://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
            "&current=temperature_2m,weather_code,is_day"
            "&daily=temperature_2m_max,temperature_2m_min"
            "&timezone=auto&forecast_days=1",
            g_lat, g_lon);
-  // Weerdata zijn publiek en onschuldig: geen certificaat-pinning (v1).
-  WiFiClientSecure client;
-  client.setInsecure();
+  // Gewoon HTTP: weerdata zijn publiek, en een TLS-handshake vraagt ~40 KB
+  // intern RAM dat er naast de spraakherkenning (#16) niet meer is.
   HTTPClient http;
   http.setTimeout(10000);
-  if (!http.begin(client, url)) return false;
+  if (!http.begin(url)) return false;
   const int code = http.GET();
   bool ok = false;
   if (code == 200) {

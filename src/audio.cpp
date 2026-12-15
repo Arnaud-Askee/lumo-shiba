@@ -21,6 +21,10 @@ I2SClass        i2s;
 TaskHandle_t    scream_task     = nullptr;
 volatile bool   scream_pending  = false;
 volatile bool   audio_ready     = false;
+// Einde van de laatste blaf: de mics horen de speaker, dus klap- en
+// spraak-detectie negeren een korte tijd daarna (echo).
+volatile uint32_t scream_ended_ms = 0;
+constexpr uint32_t ECHO_COOLDOWN_MS = 500;
 
 // ES8311 handle blijft bewaard na init zodat we later (bijv. vanuit het
 // volume-scherm) nog register-writes kunnen doen.
@@ -81,8 +85,10 @@ esp_err_t es7210_init() {
   // Mainclk / fs / osr
   ok &= wr(0x02, 0xC1);   // mclk div + clear state
   ok &= wr(0x07, 0x20);   // OSR 32
-  // Slave-mode (bit0 = 0)
-  ok &= wr(0x08, 0x00);
+  // Slave-mode (bit0 = 0). Bits [5:4] = 01 is nodig op dit board: met 00
+  // stuurt de ES7210 maar 2 van elke 16 frames data uit (rest exact 0),
+  // wat spraak onherkenbaar maakt. 0x10 = continue data (gemeten, #16).
+  ok &= wr(0x08, 0x10);
   // Analog power + mic bias
   ok &= wr(0x40, 0x43);   // vdda=3.3V, VMID 5kΩ start
   ok &= wr(0x41, 0x70);   // MIC12 bias 2.87V
@@ -120,52 +126,39 @@ esp_err_t es7210_init() {
 // een blaf (assets/bark.wav, Freesound #553189 door nachtmahrTV), via
 // assets/bark.raw + raw_to_header.py omgezet naar src/scream_pcm.h.
 
-// Mic-task: leest continu I2S-samples uit de codec en detecteert claps.
+// Klap-detectie op een blok stereo 16-bit samples. Gedeeld door de eigen
+// mic-task (zonder spraak) en de spraakherkenning (voice.cpp), die de mics
+// via Audio::readMic() leest: er mag maar een lezer op de I2S zitten.
+void processMicBlock(const int16_t* buf, size_t n_samples) {
+  static uint32_t last_clap_ms = 0;
+  int32_t peak = 0;
+  for (size_t i = 0; i < n_samples; i++) {
+    int32_t v = buf[i];
+    if (v < 0) v = -v;
+    if (v > peak) peak = v;
+  }
+  audio._last_mic_peak = peak;
+
+  // Debounce van 800 ms zodat dubbeltikken niet meervoudig triggeren.
+  const uint32_t now = millis();
+  if (!audio.inEchoWindow() && peak >= audio._clap_threshold && (now - last_clap_ms) > 800) {
+    last_clap_ms = now;
+    audio._clap_pending = true;
+    Serial.printf("[mic] CLAP (peak=%ld)\n", (long)peak);
+  }
+}
+
+// Mic-task zonder spraakherkenning: leest continu en detecteert claps.
 // De I2S van Arduino-ESP32 werkt full-duplex -- tegelijk met de scream-task
 // die samples uitstuurt kunnen we ook mic-data ontvangen.
 void micTask(void* /*arg*/) {
-  // Wacht tot de scream-task het I2S + codec heeft geinit.
   while (!audio_ready) { vTaskDelay(pdMS_TO_TICKS(50)); }
   Serial.println("[mic] start clap-detection task");
-
-  constexpr size_t FRAMES         = 256;    // stereo frames per read
-  constexpr uint32_t ECHO_COOLDOWN_MS = 500; // na scream nog even mic-events negeren
+  constexpr size_t FRAMES = 256;    // stereo frames per read
   int16_t buf[FRAMES * 2];
-  uint32_t last_clap_ms    = 0;
-  bool     scream_was_on   = false;
-  uint32_t scream_ended_ms = 0;
-
   for (;;) {
-    const size_t read = i2s.readBytes((char*)buf, sizeof(buf));
-    if (read == 0) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
-
-    const size_t n_samples = read / sizeof(int16_t);
-    int32_t peak = 0;
-    for (size_t i = 0; i < n_samples; i++) {
-      int32_t s = buf[i];
-      if (s < 0) s = -s;
-      if (s > peak) peak = s;
-    }
-    audio._last_mic_peak = peak;
-
-    const uint32_t now = millis();
-
-    // Acoustic-feedback-mute: tijdens een scream pikt de mic vrijwel zeker de
-    // speaker op en detecteert dat als een clap. We negeren clap-events zolang
-    // de scream loopt + ECHO_COOLDOWN_MS daarna voor na-trillen van het signaal.
-    const bool scream_on = scream_pending;
-    if (scream_was_on && !scream_on) {
-      scream_ended_ms = now;
-    }
-    scream_was_on = scream_on;
-    const bool in_echo_window = scream_on || (now - scream_ended_ms) < ECHO_COOLDOWN_MS;
-
-    // Debounce van 800 ms zodat dubbeltikken niet meervoudig triggeren.
-    if (!in_echo_window && peak >= audio._clap_threshold && (now - last_clap_ms) > 800) {
-      last_clap_ms = now;
-      audio._clap_pending = true;
-      Serial.printf("[mic] CLAP (peak=%ld)\n", (long)peak);
-    }
+    const size_t read = audio.readMic(buf, sizeof(buf));
+    if (read == 0) vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
 
@@ -218,7 +211,8 @@ void screamTask(void* /*arg*/) {
     // door omdat i2s.write() blokkeert op DMA (task slaapt), niet busy-waits.
     i2s.write((uint8_t*)scream_pcm, scream_pcm_len);
 
-    scream_pending = false;
+    scream_ended_ms = millis();
+    scream_pending  = false;
   }
 }
 
@@ -233,14 +227,44 @@ bool Audio::begin() {
   xTaskCreatePinnedToCore(screamTask, "scream", 4096, nullptr,
                           1, &scream_task, 1);
 
-  // Mic-task draait los op core 1 en leest continu samples voor clap-detectie.
-  // Wacht tot scream-task het I2S heeft geinit voordat hij read() probeert.
-  xTaskCreatePinnedToCore(micTask, "mic", 4096, nullptr,
-                          1, nullptr, 1);
-
+  // De mics worden gelezen door de spraakherkenning (voice.cpp) of, als die
+  // niet start, door startClapTask().
   _ready = true;
-  Serial.println("[audio] scream+mic tasks gestart op core 1");
+  Serial.println("[audio] scream-task gestart op core 1");
   return true;
+}
+
+void Audio::startClapTask() {
+  xTaskCreatePinnedToCore(micTask, "mic", 4096, nullptr, 1, nullptr, 1);
+}
+
+bool Audio::micReady() const { return audio_ready; }
+
+bool Audio::inEchoWindow() const {
+  return scream_pending || (millis() - scream_ended_ms) < ECHO_COOLDOWN_MS;
+}
+
+namespace {
+int16_t*        rec_buf = nullptr;
+size_t          rec_len = 0;
+volatile size_t rec_pos = 0;
+volatile bool   rec_on  = false;
+}
+
+void Audio::recordRaw(int16_t* buf, size_t samples) {
+  rec_buf = buf; rec_len = samples; rec_pos = 0; rec_on = true;
+  while (rec_on) delay(10);
+}
+
+size_t Audio::readMic(void* out, size_t len) {
+  const size_t read = i2s.readBytes((char*)out, len);
+  if (rec_on) {
+    const int16_t* s = (const int16_t*)out;
+    for (size_t i = 0; i < read / 2 && rec_pos < rec_len; i++) rec_buf[rec_pos++] = s[i];
+    if (rec_pos >= rec_len) rec_on = false;
+  }
+  if (read) processMicBlock((const int16_t*)out, read / sizeof(int16_t));
+  return read;
 }
 
 void Audio::playScream() {
@@ -263,4 +287,5 @@ void Audio::setVolume(uint8_t v) {
   }
   settings.setVolume(v);   // persist (debounced)
 }
+
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 // Audio-subsysteem voor Lumo: ES8311 codec + I2S driver.
@@ -25,6 +26,17 @@ class Audio {
   // task die continu de audio-input samplet. Net als IMU: peek + consume.
   bool clapPending();
   void consumeClap();
+
+  // Mic-toegang (stereo 16-bit, 16 kHz). Er mag maar een lezer zijn: de
+  // spraakherkenning (voice.cpp) of de klap-task (startClapTask()).
+  // readMic() blokkeert tot er data is en doet ook de klap-detectie.
+  bool   micReady() const;        // I2S + codecs geinit
+  size_t readMic(void* out, size_t len);
+  void   startClapTask();         // fallback als er geen spraak draait
+  // true tijdens een blaf en kort daarna: de mics horen dan de speaker.
+  bool   inEchoWindow() const;
+  // Diagnose: neemt `samples` ruwe int16 (stereo interleaved) op uit readMic().
+  void   recordRaw(int16_t* buf, size_t samples);
 
   // Laatste piek-amplitude die de mic-task zag (voor tuning van de drempel).
   int32_t lastMicPeak() const { return _last_mic_peak; }

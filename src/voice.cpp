@@ -1,0 +1,210 @@
+#include "voice.h"
+
+#include <Arduino.h>
+#include "lumo_sr.h"   // eigen kopie van esp32-hal-sr (taken op core 0)
+
+#include "audio.h"
+#include <esp_heap_caps.h>
+
+namespace voice {
+namespace {
+
+// Uitspraak = Engelse spelling (MultiNet7 zet tekst om naar fonemen).
+// Meerdere schrijfwijzen per commando vergroten de kans op herkenning.
+const sr_cmd_t COMMANDS[] = {
+  // "Vulk" met Franse u (/y/): die klinker kent het Engelse model niet, dus
+  // benaderingen ervan: /ju/ (vyoolk), /u/ (voolk), /i/ (vilk), /e/ (velk).
+  {(int)Command::VULK,  "vulk"},
+  {(int)Command::VULK,  "volk"},
+  {(int)Command::VULK,  "voolk"},
+  {(int)Command::VULK,  "vyoolk"},
+  {(int)Command::VULK,  "vilk"},
+  {(int)Command::VULK,  "velk"},
+  {(int)Command::VULK,  "vuelk"},
+  {(int)Command::VULK,  "bulk"},
+  {(int)Command::VULK,  "hey vulk"},
+  {(int)Command::STICK, "stick"},
+  {(int)Command::STICK, "the stick"},
+  // Franse woorden in Engelse spelling.
+  {(int)Command::PHOTOS,  "photos"},
+  {(int)Command::PHOTOS,  "photo"},
+  {(int)Command::PHOTOS,  "foto"},
+  // "heure" = 1 foneem (ER): vangt ook andere woorden. Daarom geen nog
+  // kortere varianten, wel langere zinnen.
+  {(int)Command::CLOCK,   "heure"},
+  {(int)Command::CLOCK,   "quelle heure"},
+  {(int)Command::CLOCK,   "kel er"},
+  {(int)Command::CLOCK,   "horloge"},
+  {(int)Command::CLOCK,   "or lozh"},
+  {(int)Command::CLOCK,   "the hour"},
+  {(int)Command::WEATHER, "meteo"},       // /meteo/: "may tay oh"
+  {(int)Command::WEATHER, "may tay oh"},
+  {(int)Command::WEATHER, "metayo"},
+  {(int)Command::WEATHER, "mateo"},
+  {(int)Command::WEATHER, "may tayo"},
+  {(int)Command::WEATHER, "meh teh oh"},
+  {(int)Command::WEATHER, "met tay oh"},
+  {(int)Command::WEATHER, "matey oh"},
+  {(int)Command::WEATHER, "may day oh"},
+  {(int)Command::WEATHER, "la may tay oh"},
+  {(int)Command::WEATHER, "weather"},
+  {(int)Command::HUG,     "calin"},       // /kalɛ̃/
+  {(int)Command::HUG,     "ka lan"},
+  {(int)Command::HUG,     "kah lahn"},
+  {(int)Command::HUG,     "callan"},
+  {(int)Command::HUG,     "collin"},
+  {(int)Command::WALK,    "balade"},      // /balad/
+  {(int)Command::WALK,    "ballad"},
+  {(int)Command::WALK,    "ba lad"},
+  {(int)Command::WALK,    "bah lahd"},
+  {(int)Command::WALK,    "ballade"},
+  {(int)Command::WALK,    "bal ahd"},
+  {(int)Command::WALK,    "bah lad"},
+  {(int)Command::WALK,    "pa lad"},
+  {(int)Command::WALK,    "bal odd"},
+  {(int)Command::WALK,    "ballot"},
+  // Franse uitspraak: vaak met sjwa aan het eind ("balade-e") of een
+  // stemloze d ("balat").
+  {(int)Command::WALK,    "balada"},
+  {(int)Command::WALK,    "bah lah duh"},
+  {(int)Command::WALK,    "ba latte"},
+  {(int)Command::WALK,    "bal laid"},
+  {(int)Command::WALK,    "bellad"},
+  {(int)Command::WALK,    "bal a deux"},   // voorstellen van Arnaud
+  {(int)Command::WALK,    "malade"},
+  {(int)Command::WALK,    "balad"},
+  {(int)Command::WALK,    "promenade"},   // ook een Engels woord: goed herkend
+  {(int)Command::WALK,    "walk"},
+};
+
+const char* command_name(int id) {
+  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK"};
+  return (id >= 0 && id < 7) ? N[id] : "?";
+}
+
+volatile int8_t g_pending = (int8_t)Command::NONE;
+volatile bool   g_running = false;
+
+constexpr int32_t VOICE_GAIN = 4;   // +12 dB
+
+// Diagnose-opname (serial "rec"): REC_SAMPLES mono samples (linker kanaal,
+// ruw, voor de gain) in PSRAM, daarna als base64 naar serial.
+constexpr size_t  REC_SAMPLES = 16000 * 3;
+int16_t*          g_rec_buf   = nullptr;
+
+volatile int16_t g_peak_l = 0, g_peak_r = 0;   // diagnose: welk kanaal hoort iets
+
+esp_err_t fill(void* /*arg*/, void* out, size_t len, size_t* bytes_read, uint32_t /*timeout_ms*/) {
+  *bytes_read = audio.readMic(out, len);
+  const int16_t* s = (const int16_t*)out;
+  int16_t pl = 0, pr = 0;
+  for (size_t i = 0; i + 1 < *bytes_read / 2; i += 2) {
+    const int16_t l = s[i] < 0 ? -s[i] : s[i];
+    const int16_t r = s[i + 1] < 0 ? -s[i + 1] : s[i + 1];
+    if (l > pl) pl = l;
+    if (r > pr) pr = r;
+  }
+  if (pl > g_peak_l) g_peak_l = pl;
+  if (pr > g_peak_r) g_peak_r = pr;
+  // De mics staan zacht (spraak piekt rond -24 dBFS): digitale gain voor
+  // MultiNet. Na readMic(), dus de klap-detectie ziet nog het ruwe signaal.
+  int16_t* w = (int16_t*)out;
+  for (size_t i = 0; i < *bytes_read / 2; i++) {
+    int32_t v = (int32_t)w[i] * VOICE_GAIN;
+    w[i] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+  }
+  return ESP_OK;
+}
+
+void onEvent(void* /*arg*/, sr_event_t event, int command_id, int phrase_id) {
+  switch (event) {
+    case SR_EVENT_COMMAND:
+      // De speaker (blaf) wordt door de mics gehoord: dan niets geloven.
+      if (!audio.inEchoWindow()) {
+        g_pending = (int8_t)command_id;
+        // phrase_id is de interne ESP-SR-index, niet die van COMMANDS[].
+        Serial.printf("[voice] commando %d (%s, phrase %d)\n", command_id,
+                      command_name(command_id), phrase_id);
+      }
+      lumo_sr_set_mode(SR_MODE_COMMAND);   // na een detectie staat ESP-SR op OFF
+      break;
+    case SR_EVENT_TIMEOUT:
+      lumo_sr_set_mode(SR_MODE_COMMAND);   // geen wake word: meteen weer luisteren
+      break;
+    default:
+      break;
+  }
+}
+
+void initTask(void*) {
+  while (!audio.micReady()) vTaskDelay(pdMS_TO_TICKS(50));
+  const esp_err_t err = lumo_sr_start(fill, nullptr, SR_CHANNELS_STEREO, SR_MODE_COMMAND, "MN",
+                                 COMMANDS, sizeof(COMMANDS) / sizeof(COMMANDS[0]),
+                                 onEvent, nullptr);
+  if (err == ESP_OK) {
+    g_running = true;
+    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade)");
+  } else {
+    Serial.printf("[voice] ESP-SR start faalde (%d) -- alleen klap-detectie. "
+                  "Model geflasht? pio run -t uploadmodel\n", (int)err);
+    audio.startClapTask();
+  }
+  vTaskDelete(nullptr);
+}
+
+}  // namespace
+
+void begin() {
+  xTaskCreatePinnedToCore(initTask, "voice-init", 6144, nullptr, 1, nullptr, 1);
+}
+
+Command take() {
+  const int8_t c = g_pending;
+  if (c == (int8_t)Command::NONE) return Command::NONE;
+  g_pending = (int8_t)Command::NONE;
+  return (Command)c;
+}
+
+bool running() { return g_running; }
+
+void printStatus() {
+  lumo_sr_stats_t st{};
+  if (g_running) lumo_sr_get_stats(&st);
+  Serial.printf("[voice] %s | zinnen %lu (g2p fout %lu) | feeds %lu fetches %lu | "
+                "timeouts %lu detecties %lu | in L %d R %d -> AFE uit %d | vad %lu | rb %.2f | intern %u\n",
+                g_running ? "actief" : "UIT", (unsigned long)st.phrases, (unsigned long)st.g2p_failed,
+                (unsigned long)st.feeds, (unsigned long)st.fetches, (unsigned long)st.timeouts,
+                (unsigned long)st.detections, g_peak_l, g_peak_r, st.out_peak,
+                (unsigned long)st.vad_speech, st.ringbuf_free,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  g_peak_l = g_peak_r = 0;
+  if (g_running) lumo_sr_reset_peak();
+}
+
+void record() {
+  if (!g_rec_buf) g_rec_buf = (int16_t*)heap_caps_malloc(REC_SAMPLES * 2, MALLOC_CAP_SPIRAM);
+  if (!g_rec_buf) return;
+  Serial.println("[rec] opnemen...");
+  audio.recordRaw(g_rec_buf, REC_SAMPLES);   // ruw uit de I2S, wie er ook leest
+  // base64 in regels van 76 tekens.
+  static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const uint8_t* b = (const uint8_t*)g_rec_buf;
+  const size_t n = REC_SAMPLES * 2;
+  char line[80];
+  size_t lp = 0;
+  Serial.println("REC_BEGIN 16000");
+  for (size_t i = 0; i < n; i += 3) {
+    const uint32_t v = (b[i] << 16) | ((i + 1 < n ? b[i + 1] : 0) << 8) | (i + 2 < n ? b[i + 2] : 0);
+    line[lp++] = B64[(v >> 18) & 63];
+    line[lp++] = B64[(v >> 12) & 63];
+    line[lp++] = i + 1 < n ? B64[(v >> 6) & 63] : '=';
+    line[lp++] = i + 2 < n ? B64[v & 63] : '=';
+    // 64 tekens = 48 bytes = 12 stereo frames per regel; kort pauzeren zodat
+    // de USB-CDC-buffer niet overloopt (anders vallen er regels weg).
+    if (lp >= 64) { line[lp] = 0; Serial.println(line); lp = 0; delay(1); }
+  }
+  if (lp) { line[lp] = 0; Serial.println(line); }
+  Serial.println("REC_END");
+}
+
+}  // namespace voice

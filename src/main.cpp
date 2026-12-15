@@ -32,6 +32,8 @@
 #include "power.h"
 #include "settings.h"
 #include "touch.h"
+#include "voice.h"
+#include "lumo_sr.h"
 
 // Display-rotatie leeft in settings.orientation() (NVS-persistent, default 1)
 // en wordt via applyOrientation() op zowel canvas als touch toegepast.
@@ -108,6 +110,7 @@ enum class AppMode : uint8_t {
   PHOTO,        // foto's uit LittleFS, verticaal swipen (#19)
   WEATHER,      // weer via Wi-Fi + Open-Meteo (#21)
   WIFI,         // Wi-Fi-instellingen + configuratie-portaal (#20)
+  WALK,         // spraak "balade": shiba wandelt over een pad (#26)
 };
 
 static AppMode g_mode = AppMode::EYES;
@@ -1065,6 +1068,11 @@ void setup() {
   if (!touch.begin())      Serial.println("doorgaan zonder touch");
   else                     touch.setRotation(settings.orientation());
   if (!audio.begin())      Serial.println("doorgaan zonder audio");
+#ifdef LUMO_NO_VOICE
+  audio.startClapTask();
+#else
+  voice::begin();          // spraak (#16); start zelf zodra de codecs klaar zijn
+#endif
   audio.setVolume(settings.volume());   // pas opgeslagen volume toe
   if (!power_mgr.begin())  Serial.println("doorgaan zonder power-info");
   if (!clock_rtc.begin())  Serial.println("doorgaan zonder RTC");
@@ -1147,6 +1155,9 @@ static void tickPowerEvents(uint32_t now) {
   }
 }
 
+static uint32_t g_stare_until_ms  = 0;   // "Vulk": strak aankijken tot dan (#16)
+static uint32_t g_listen_until_ms = 0;   // "Vulk": luistert naar een commando tot dan (#24)
+
 // Idle-animatie: soms kijken de ogen random naar links/rechts/boven/onder
 // zolang we in EYES-mode zijn en de emotie NEUTRAL is. Geeft leven aan de
 // idle-staat, zoals bij een mens.
@@ -1154,6 +1165,13 @@ static void tickIdleLook(uint32_t now) {
   if (g_mode != AppMode::EYES) return;
   if (g_petting) return;   // tijdens aaien volgen de ogen de vinger (#7)
   if (emotions.current() != Emotion::NEUTRAL) return;
+  if (g_stare_until_ms) {   // "Vulk": strak aankijken, daarna weer normaal
+    if ((int32_t)(now - g_stare_until_ms) < 0) return;
+    g_stare_until_ms = 0;
+    eyes.setAutoBlink(true);
+  }
+  // Zolang hij luistert blijft hij je aankijken (geen idle-blikken).
+  if (g_listen_until_ms && (int32_t)(now - g_listen_until_ms) < 0) return;
 
   static uint32_t last_look_change_ms = 0;
   static uint32_t look_interval_ms    = 0;
@@ -1562,6 +1580,251 @@ static void tickBootButton(uint32_t now) {
 //   - bij loslaten kijkt Lumo weer recht vooruit.
 // Alleen de weg NA de hold-tijd telt, zodat een trage swipe (bv. omlaag vanaf
 // de bovenrand voor het menu) niet als aai-emotie eindigt.
+// --- Spraak (#16) --------------------------------------------------------------
+// "Vulk" (zijn naam): de schermrand licht op en hij kijkt je VULK_STARE_MS strak aan
+// (midden, niet knipperen) en luistert dan VOICE_LISTEN_MS naar een ander
+// commando (#24): "Stick", "Photos", "Heure", "Meteo". Zonder "Vulk" niets.
+// "Stick": 3 botten draaien STICK_ANIM_MS rond zijn kop, de ogen volgen er een.
+static constexpr uint32_t STICK_ANIM_MS   = 5000;
+static constexpr uint32_t VULK_STARE_MS   = 3000;
+static constexpr uint32_t VOICE_LISTEN_MS = 10000;   // na "Vulk" (#24)
+static constexpr uint32_t HUG_ANIM_MS     = 5000;    // "calin": hartjesregen (#25)
+static constexpr uint32_t WALK_ANIM_MS    = 8000;    // "balade" (#26)
+static constexpr float    BONE_ORBIT_R    = 178.0f;   // straal van de baan
+static constexpr float    BONE_ORBIT_REV_MS = 2600.0f; // een rondje
+static constexpr uint16_t BONE_COLOR      = 0xF79A;   // roomwit
+
+static uint32_t g_stick_start_ms = 0;
+static bool     g_stick_active   = false;
+static uint32_t g_hug_start_ms   = 0;
+static bool     g_hug_active     = false;
+static uint32_t g_walk_start_ms  = 0;
+
+static void tickVoice() {
+  const uint32_t now = millis();
+  if (g_listen_until_ms && (int32_t)(now - g_listen_until_ms) >= 0) {
+    g_listen_until_ms = 0;
+    Serial.println("[voice] luisteren voorbij");
+  }
+  const voice::Command c = voice::take();
+  if (c == voice::Command::NONE) return;
+
+  if (c == voice::Command::VULK) {
+    // Zijn naam: blaf, strak aankijken, en VOICE_LISTEN_MS luisteren (#24).
+    Serial.println(">>> VULK (naam) -- luistert");
+    noteInteraction();
+    g_mode = AppMode::EYES;
+    triggerEmotion(Emotion::NEUTRAL, VULK_STARE_MS, 1.0f);
+    eyes.setLookTarget(0.0f, 0.0f);
+    eyes.setAutoBlink(false);
+    g_stare_until_ms  = now + VULK_STARE_MS;
+    g_listen_until_ms = now + VOICE_LISTEN_MS;
+    // Geen blaf: de rand van het scherm licht op zolang hij luistert.
+    return;
+  }
+
+  // Andere commando's alleen na "Vulk".
+  if (!g_listen_until_ms) {
+    Serial.printf("[voice] commando %d genegeerd (eerst \"Vulk\")\n", (int)c);
+    return;
+  }
+  g_listen_until_ms = 0;   // een commando per "Vulk"
+  g_stare_until_ms  = 0;
+  eyes.setAutoBlink(true);
+  noteInteraction();
+  switch (c) {
+    case voice::Command::STICK:
+      Serial.println(">>> STICK (botten)");
+      g_mode = AppMode::EYES;
+      g_stick_start_ms = now;
+      g_stick_active   = true;
+      triggerEmotion(Emotion::HAPPY, STICK_ANIM_MS, 0.2f);
+      break;
+    case voice::Command::PHOTOS:
+      Serial.println(">>> PHOTOS");
+      g_mode = AppMode::PHOTO;
+      break;
+    case voice::Command::CLOCK:
+      Serial.println(">>> HEURE");
+      openClock();
+      break;
+    case voice::Command::WEATHER:
+      Serial.println(">>> METEO");
+      g_mode = AppMode::WEATHER;
+      break;
+    case voice::Command::HUG:
+      Serial.println(">>> CALIN (hartjes)");
+      g_mode = AppMode::EYES;
+      g_hug_start_ms = now;
+      g_hug_active   = true;
+      triggerEmotion(Emotion::LOVE, HUG_ANIM_MS, 0.3f);
+      break;
+    case voice::Command::WALK:
+      Serial.println(">>> BALADE (wandeling)");
+      g_mode = AppMode::WALK;
+      g_walk_start_ms = now;
+      break;
+    default:
+      break;
+  }
+}
+
+// Een bot: staafje met twee dubbele knobbels aan de uiteinden.
+static void drawBone(float cx, float cy, float angle, uint16_t col) {
+  const float L = 30.0f, T = 6.0f, K = 9.0f;   // halve lengte, halve dikte, knobbel
+  const float dx = cosf(angle), dy = sinf(angle);   // as van het bot
+  const float nx = -dy, ny = dx;                    // loodrecht erop
+  const float ax = cx - dx * L, ay = cy - dy * L;
+  const float bx = cx + dx * L, by = cy + dy * L;
+  gfx->fillTriangle((int16_t)(ax + nx * T), (int16_t)(ay + ny * T),
+                    (int16_t)(bx + nx * T), (int16_t)(by + ny * T),
+                    (int16_t)(bx - nx * T), (int16_t)(by - ny * T), col);
+  gfx->fillTriangle((int16_t)(ax + nx * T), (int16_t)(ay + ny * T),
+                    (int16_t)(bx - nx * T), (int16_t)(by - ny * T),
+                    (int16_t)(ax - nx * T), (int16_t)(ay - ny * T), col);
+  for (int s = -1; s <= 1; s += 2) {
+    gfx->fillCircle((int16_t)(ax + nx * K * 0.7f * s - dx * 3), (int16_t)(ay + ny * K * 0.7f * s - dy * 3), (int16_t)K, col);
+    gfx->fillCircle((int16_t)(bx + nx * K * 0.7f * s + dx * 3), (int16_t)(by + ny * K * 0.7f * s + dy * 3), (int16_t)K, col);
+  }
+}
+
+// Tekent de botten bovenop de ogen; geeft false als de animatie voorbij is.
+static bool drawStickAnimation() {
+  const uint32_t t = millis() - g_stick_start_ms;
+  if (t >= STICK_ANIM_MS) return false;
+  const float cx = LCD_WIDTH / 2.0f;
+  const float cy = LCD_HEIGHT / 2.0f - 30.0f;   // rond de kop (ogen staan hoger)
+  const float base = (float)t / BONE_ORBIT_REV_MS * 2.0f * (float)M_PI;
+  for (int i = 0; i < 3; i++) {
+    const float a = base + i * 2.0f * (float)M_PI / 3.0f;
+    drawBone(cx + cosf(a) * BONE_ORBIT_R, cy + sinf(a) * BONE_ORBIT_R,
+             a * 2.0f, BONE_COLOR);   // draait ook om zichzelf
+    if (i == 0) eyes.setLookTarget(cosf(a) * 0.8f, sinf(a) * 0.8f);   // volgt bot 1
+  }
+  return true;
+}
+
+// --- "Calin" (#25): een lawine van hartjes die over het scherm valt ---------
+static void drawHeart(int16_t cx, int16_t cy, int16_t r, uint16_t col) {
+  // Twee cirkels + een driehoek met de punt naar beneden.
+  gfx->fillCircle(cx - r / 2, cy - r / 4, r / 2 + 1, col);
+  gfx->fillCircle(cx + r / 2, cy - r / 4, r / 2 + 1, col);
+  gfx->fillTriangle(cx - r, cy - r / 8, cx + r, cy - r / 8, cx, cy + r, col);
+}
+
+// Tekent de hartjes bovenop de ogen; geeft false als de animatie voorbij is.
+static bool drawHugAnimation() {
+  const uint32_t t = millis() - g_hug_start_ms;
+  if (t >= HUG_ANIM_MS) return false;
+  constexpr int N = 36;
+  static const uint16_t COLS[] = {0xF8B2, 0xF80A, 0xFB56, 0xE8E4, 0xFDB8};
+  for (int i = 0; i < N; i++) {
+    // Deterministische "random" per hartje: x, grootte, snelheid, start.
+    const uint32_t h = (uint32_t)i * 2654435761u;
+    const int16_t  x     = 20 + (int16_t)(h % 426);
+    const int16_t  r     = 10 + (int16_t)((h >> 9) % 14);
+    const float    speed = 0.14f + (float)((h >> 15) % 100) / 500.0f;   // px/ms
+    const int32_t  delay = (int32_t)((h >> 20) % 2600);                // gespreid starten
+    const int32_t  tt    = (int32_t)t - delay;
+    if (tt < 0) continue;
+    // Valt van boven naar onder en begint daarna opnieuw boven (lawine).
+    const float y = fmodf(tt * speed, (float)(LCD_HEIGHT + 2 * r + 40)) - r - 20;
+    const int16_t sway = (int16_t)(sinf((float)tt / 260.0f + i) * 10.0f);
+    drawHeart(x + sway, (int16_t)y, r, COLS[i % 5]);
+  }
+  return true;
+}
+
+// --- "Balade" (#26): een shiba wandelt over een pad (zijaanzicht) -------------
+static constexpr uint16_t WALK_SKY_TOP   = 0x5D7F;   // lichtblauw
+static constexpr uint16_t WALK_SKY_LOW   = 0xAEDF;
+static constexpr uint16_t WALK_HILL      = 0x4D6A;   // groen, ver weg
+static constexpr uint16_t WALK_GRASS     = 0x3D07;
+static constexpr uint16_t WALK_PATH      = 0xD5D1;   // zandpad
+static constexpr uint16_t WALK_STONE     = 0xA48C;
+static constexpr uint16_t SHIBA_RED      = 0xD3C7;   // rood-oranje vacht
+static constexpr uint16_t SHIBA_CREAM    = 0xFF5A;   // crème (urajiro)
+static constexpr uint16_t SHIBA_DARK     = 0x2104;
+
+static void drawShiba(int16_t cx, int16_t cy, float phase) {
+  const int16_t bob = (int16_t)(fabsf(sinf(phase)) * 3.0f);
+  const int16_t by  = cy - bob;   // romp-midden
+  // Poten: voor- en achterpaar zwaaien in tegenfase. Achterste poten eerst
+  // (donkerder) zodat ze achter de romp lijken te staan.
+  const float sw = sinf(phase) * 12.0f;
+  struct Leg { int16_t x; float s; uint16_t c; };
+  const Leg legs[] = {
+    {(int16_t)(cx - 36), -sw, 0xA2C5}, {(int16_t)(cx + 30),  sw, 0xA2C5},   // ver
+    {(int16_t)(cx - 30),  sw, SHIBA_RED}, {(int16_t)(cx + 36), -sw, SHIBA_RED}, // dichtbij
+  };
+  for (const auto& l : legs) {
+    const int16_t fx = l.x + (int16_t)l.s;
+    gfx->fillTriangle(l.x - 7, by + 8, l.x + 7, by + 8, fx + 6, by + 46, l.c);
+    gfx->fillTriangle(l.x - 7, by + 8, fx - 6, by + 46, fx + 6, by + 46, l.c);
+    gfx->fillRoundRect(fx - 7, by + 42, 14, 8, 4, SHIBA_CREAM);   // witte sokjes
+  }
+  // Krulstaart op de rug (ring met crème binnenkant).
+  gfx->fillCircle(cx - 48, by - 26, 16, SHIBA_RED);
+  gfx->fillCircle(cx - 46, by - 26, 7, SHIBA_CREAM);
+  // Romp + crème buik.
+  gfx->fillEllipse(cx, by, 58, 28, SHIBA_RED);
+  gfx->fillEllipse(cx + 4, by + 14, 44, 12, SHIBA_CREAM);
+  // Nek + kop.
+  const int16_t hx = cx + 58, hy = by - 34 - bob;
+  gfx->fillEllipse(cx + 42, by - 14, 22, 24, SHIBA_RED);
+  // Oren (rechtop, driehoekig) met donkere binnenkant.
+  gfx->fillTriangle(hx - 22, hy - 12, hx - 6, hy - 18, hx - 18, hy - 44, SHIBA_RED);
+  gfx->fillTriangle(hx - 1, hy - 18, hx + 15, hy - 12, hx + 2, hy - 44, SHIBA_RED);
+  gfx->fillTriangle(hx - 17, hy - 16, hx - 9, hy - 19, hx - 16, hy - 35, 0x8A22);
+  gfx->fillCircle(hx, hy, 27, SHIBA_RED);
+  // Snuit (crème) + wangen, neus, oog, glimlach.
+  gfx->fillEllipse(hx + 22, hy + 9, 20, 13, SHIBA_CREAM);
+  gfx->fillEllipse(hx + 4, hy + 14, 16, 10, SHIBA_CREAM);
+  gfx->fillCircle(hx + 41, hy + 4, 5, SHIBA_DARK);       // neus
+  gfx->fillCircle(hx + 8, hy - 6, 4, SHIBA_DARK);        // oog
+  gfx->fillCircle(hx + 9, hy - 7, 1, 0xFFFF);            // glinstering
+  gfx->drawLine(hx + 30, hy + 15, hx + 36, hy + 12, SHIBA_DARK);   // mondje
+}
+
+// Volledig scherm: lucht, heuvels (parallax), gras, pad met steentjes en de
+// wandelende shiba in het midden. Geeft false als de wandeling voorbij is.
+static bool renderWalk(uint32_t now) {
+  // Gestart in dezelfde loop-iteratie (na het lezen van `now`): dan is
+  // now < start. Signed verschil, anders loopt het onder en stopt het meteen.
+  const int32_t dt = (int32_t)(now - g_walk_start_ms);
+  const uint32_t t = dt < 0 ? 0 : (uint32_t)dt;
+  if (t >= WALK_ANIM_MS) return false;
+  const float ft = (float)t;
+  // Lucht in banden (verloop).
+  for (int b = 0; b < 8; b++) {
+    const uint16_t c = (b < 4) ? WALK_SKY_TOP : WALK_SKY_LOW;
+    gfx->fillRect(0, b * 35, LCD_WIDTH, 35, c);
+  }
+  gfx->fillCircle(330, 80, 28, 0xFF2A);   // zon
+  // Heuvels: schuiven langzaam (ver weg).
+  const int16_t hill_off = (int16_t)fmodf(ft * 0.02f, 300.0f);
+  for (int i = -1; i < 4; i++) {
+    gfx->fillCircle((int16_t)(i * 300 - hill_off + 120), 300, 120, WALK_HILL);
+    gfx->fillCircle((int16_t)(i * 300 - hill_off + 270), 310, 90, 0x5DAC);
+  }
+  // Gras + pad.
+  gfx->fillRect(0, 280, LCD_WIDTH, LCD_HEIGHT - 280, WALK_GRASS);
+  gfx->fillRect(0, 318, LCD_WIDTH, 70, WALK_PATH);
+  // Steentjes en graspollen schuiven mee met de loopsnelheid.
+  const float speed = 0.09f;   // px/ms
+  const int16_t off = (int16_t)fmodf(ft * speed, 120.0f);
+  for (int i = -1; i < 6; i++) {
+    const int16_t x = (int16_t)(i * 120 - off);
+    gfx->fillEllipse(x + 30, 340, 7, 3, WALK_STONE);
+    gfx->fillEllipse(x + 85, 368, 5, 2, WALK_STONE);
+    gfx->fillTriangle(x + 60, 312, x + 64, 296, x + 68, 312, 0x2C85);   // graspol
+    gfx->fillTriangle(x + 10, 410, x + 14, 392, x + 18, 410, 0x2C85);
+  }
+  // Shiba: de pootcyclus loopt synchroon met de grond (~0.6 s per pas).
+  drawShiba(LCD_WIDTH / 2 - 20, 312, ft / 95.0f);
+  return true;
+}
+
 static void tickPetting(uint32_t now) {
   static float   path_px        = 0.0f;
   static int16_t last_x         = 0;
@@ -1690,6 +1953,30 @@ static void tickSerialCommands() {
       settings.setPupilStyle(on);
       emotions.refresh(0.2f);
       Serial.printf("[pupil] shiba-ogen %s\n", on ? "aan" : "uit");
+    } else if (strcmp(line, "voice") == 0) {
+      voice::printStatus();
+    } else if (strcmp(line, "rec") == 0) {
+      voice::record();
+    } else if (strcmp(line, "phon") == 0) {
+      Serial.print(lumo_sr_debug_text());
+    } else if (strcmp(line, "walk") == 0) {
+      // Diagnose: balade-animatie zonder spraak (#26).
+      g_mode = AppMode::WALK;
+      g_walk_start_ms = millis();
+      noteInteraction();
+    } else if (strncmp(line, "i2c ", 4) == 0) {
+      // Diagnose: "i2c w AA RR VV" / "i2c r AA RR" (hex).
+      char op = 0;
+      unsigned a = 0, r = 0, v = 0;
+      const int n = sscanf(line + 4, "%c %x %x %x", &op, &a, &r, &v);
+      if (op == 'w' && n == 4) {
+        Wire.beginTransmission((uint8_t)a); Wire.write((uint8_t)r); Wire.write((uint8_t)v);
+        Serial.printf("[i2c] w %02X %02X %02X -> %d\n", a, r, v, Wire.endTransmission());
+      } else if (op == 'r' && n >= 3) {
+        Wire.beginTransmission((uint8_t)a); Wire.write((uint8_t)r); Wire.endTransmission(false);
+        Wire.requestFrom((uint8_t)a, (uint8_t)1);
+        Serial.printf("[i2c] r %02X %02X = %02X\n", a, r, Wire.available() ? Wire.read() : 0xEE);
+      }
     } else if (strcmp(line, "wifi sync") == 0) {
       net::requestSync();
       Serial.println("[net] sync gevraagd");
@@ -1697,7 +1984,7 @@ static void tickSerialCommands() {
       net::startPortal();
       g_mode = AppMode::WIFI;
     } else if (line[0] != '\0') {
-      Serial.println("[cmd] onbekend; gebruik: pupil on|off, wifi sync, wifi portal");
+      Serial.println("[cmd] onbekend; gebruik: pupil on|off, voice, phon, rec, walk, i2c r|w, wifi sync, wifi portal");
     }
   }
 }
@@ -1852,8 +2139,10 @@ void loop() {
     g_mode = AppMode::EYES;
     triggerEmotion(Emotion::SCARED, SCARED_DURATION_MS, 1.0f);
     eyes.shake(14, 1200);
-    audio.playScream();
+    // Geen blaf meer bij schudden: alleen de ogen (blaf blijft voor boosheid).
   }
+
+  tickVoice();
 
   // Clap-detectie: iemand klapt naast Lumo -> SURPRISED.
   if (audio.clapPending()) {
@@ -1884,6 +2173,7 @@ void loop() {
         case AppMode::PHOTO:    handlePhotoInput(te);        break;
         case AppMode::WEATHER:  handleWeatherInput(te);      break;
         case AppMode::WIFI:     handleWifiInput(te);         break;
+        case AppMode::WALK:     g_mode = AppMode::EYES;      break;   // tik = stoppen
         default:                handleSubscreenInput(te);    break;
       }
     }
@@ -1927,12 +2217,37 @@ void loop() {
   // als hun inhoud verandert -- zie menuScreenKey().
   static uint32_t s_last_menu_key = 0;
   static bool     s_menu_drawn    = false;
-  if (g_mode == AppMode::EYES) {
+  if (g_mode == AppMode::WALK) {
+    // Animatie over het hele scherm: elke frame tekenen + volledig flushen.
+    if (renderWalk(now)) {
+      gfx->flush();
+    } else {
+      g_mode = AppMode::EYES;   // wandeling voorbij: terug naar de ogen
+    }
+    s_menu_drawn    = true;     // canvas bevat de scene: ogen straks volledig wissen
+    s_last_menu_key = 0;
+  } else if (g_mode == AppMode::EYES) {
     eyes.tick(now);
     // Na een menu staat er nog andere inhoud op de canvas: volledig wissen.
-    if (s_menu_drawn) eyes.invalidate();
+    // De botten (#16) vallen buiten de bounding box van de ogen: tijdens de
+    // animatie en de frame erna dus ook volledig wissen + flushen.
+    static bool s_overlay_prev = false;
+    // Botten / hartjes / luister-ring vallen buiten de ogen: volledig wissen.
+    const bool overlay = g_stick_active || g_hug_active || g_listen_until_ms;
+    if (s_menu_drawn || overlay || s_overlay_prev) eyes.invalidate();
+    s_overlay_prev = overlay;
     const uint32_t t0 = micros();
     eyes.render();
+    if (g_stick_active && !drawStickAnimation()) {
+      g_stick_active = false;
+      eyes.setLookTarget(0.0f, 0.0f);
+    }
+    if (g_hug_active && !drawHugAnimation()) g_hug_active = false;
+    if (g_listen_until_ms) {
+      // Luistert na "Vulk" (#24): dunne ring langs de rand in de themakleur.
+      gfx->fillArc(LCD_WIDTH / 2, LCD_HEIGHT / 2, LCD_WIDTH / 2 - 2,
+                   LCD_WIDTH / 2 - 9, 0, 360, getGlobalEyeColor());
+    }
     const uint32_t t1 = micros();
     const auto& d = eyes.dirty();
     if (d.full) gfx->flush();
@@ -1955,7 +2270,8 @@ void loop() {
         case AppMode::PHOTO:       renderPhoto();             break;
         case AppMode::WEATHER:     renderWeather();           break;
         case AppMode::WIFI:        renderWifiScreen();        break;
-        case AppMode::EYES:        break;   // hierboven afgehandeld
+        case AppMode::EYES:
+        case AppMode::WALK:        break;   // hierboven afgehandeld
       }
       gfx->flush();
       s_last_menu_key = key;
