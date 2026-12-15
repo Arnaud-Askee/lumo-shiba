@@ -263,7 +263,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onConnection() {
-    if (!dev.connected.value && mounted) Navigator.of(context).pop();
+    // Seulement si cet écran est encore au premier plan : en quittant par la
+    // flèche retour, la déconnexion arrive pendant l'animation et un second
+    // pop() retirait aussi l'écran de recherche (écran noir, #35).
+    if (!dev.connected.value && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+      Navigator.of(context).pop();
+    }
   }
 
   Future<void> _syncAll() async {

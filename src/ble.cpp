@@ -311,6 +311,28 @@ void end() {
 bool active() { return g_active; }
 bool connected() { return g_active && g_connected; }
 
+void keepAdvertising() {
+  if (!g_active || !g_server) return;
+  if (g_server->getConnectedCount() > 0) return;
+  BLEAdvertising* adv = BLEDevice::getAdvertising();
+  if (adv && !adv->isAdvertising()) {
+    Serial.println("[ble] niet verbonden en niet adverterend -> opnieuw adverteren");
+    g_connected = false;
+    BLEDevice::startAdvertising();
+  }
+}
+
+void printDiag() {
+  if (!g_active || !g_server) {
+    Serial.println("[ble] uit");
+    return;
+  }
+  BLEAdvertising* adv = BLEDevice::getAdvertising();
+  Serial.printf("[ble] actief, verbonden-vlag %d, verbindingen %u, adverteert %d\n",
+                (int)g_connected, (unsigned)g_server->getConnectedCount(),
+                adv ? (int)adv->isAdvertising() : -1);
+}
+
 void publishInfo(const String& json) {
   if (g_info) g_info->setValue(json);
 }

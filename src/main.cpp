@@ -1148,6 +1148,14 @@ static void tickBle(uint32_t now) {
     return;
   }
 
+  {
+    static uint32_t last_adv = 0;
+    if (now - last_adv > 5000) {
+      last_adv = now;
+      ble::keepAdvertising();
+    }
+  }
+
   String json;
   if (ble::takeSettings(json)) applySettingsJson(json);
 
@@ -1284,11 +1292,6 @@ void setup() {
   if (!touch.begin())      Serial.println("doorgaan zonder touch");
   else                     touch.setRotation(settings.orientation());
   if (!audio.begin())      Serial.println("doorgaan zonder audio");
-#ifdef LUMO_NO_VOICE
-  audio.startClapTask();
-#else
-  voice::begin();          // spraak (#16); start zelf zodra de codecs klaar zijn
-#endif
   audio.setVolume(settings.volume());   // pas opgeslagen volume toe
   if (!power_mgr.begin())  Serial.println("doorgaan zonder power-info");
   if (!clock_rtc.begin())  Serial.println("doorgaan zonder RTC");
@@ -1297,6 +1300,14 @@ void setup() {
   g_mem_pre_ble = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   ble::begin();            // Android-app (#10); gaat uit tijdens Wi-Fi-syncs
   g_mem_post_ble = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  // Spraak pas NA BLE starten: ESP-SR pakt bij het starten intern RAM. Liep
+  // dat gelijk op met de BLE-init (na een diepe slaap gaat het opstarten
+  // sneller), dan bleef er ~5 KB over en adverteerde de chien niet meer.
+#ifdef LUMO_NO_VOICE
+  audio.startClapTask();
+#else
+  voice::begin();          // spraak (#16); start zelf zodra de codecs klaar zijn
+#endif
 
   // Als er na RTC-init nog geen plausibele tijd is, zet een werkbare default.
   {
@@ -2554,6 +2565,10 @@ static void tickSerialCommands() {
       Serial.printf("[voice] drempel %.3f -> %d\n", thr, lumo_sr_set_threshold(thr));
     } else if (strcmp(line, "phon") == 0) {
       Serial.print(lumo_sr_debug_text());
+    } else if (strcmp(line, "ble") == 0) {
+      ble::printDiag();
+    } else if (strcmp(line, "sleep") == 0) {
+      goToDeepSleep();       // test: wakker worden via aanraken
     } else if (strcmp(line, "scream") == 0) {
       // Diagnose: chouchoute-animatie zonder spraak (#29).
       g_mode = AppMode::SCREAM;

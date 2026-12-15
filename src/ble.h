@@ -37,6 +37,11 @@ void end();                         // BLE helemaal uit (geeft ~90 KB intern RAM
 bool active();
 bool connected();
 
+// Waakhond: zonder verbinding moet de chien adverteren. Zo niet, opnieuw
+// starten (en loggen). Uit loop() aanroepen, af en toe.
+void keepAdvertising();
+void printDiag();
+
 // Door loop() aangeleverde JSON (bij lezen / notify naar de app).
 void publishInfo(const String& json);
 void publishSettings(const String& json);   // notify als er een app luistert
