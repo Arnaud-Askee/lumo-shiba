@@ -57,13 +57,24 @@ static void applyRotation(int16_t& x, int16_t& y, uint8_t rotation) {
   }
 }
 
+static constexpr uint32_t RELEASE_DEBOUNCE_MS = 60;
+
 void Touch::tick(uint32_t now_ms) {
   if (!_ready) return;
 
   int16_t xs[1], ys[1];
   const uint8_t n = cst.getPoint(xs, ys, 1);
-  const bool touched = (n > 0);
-  if (touched) applyRotation(xs[0], ys[0], _rotation);
+  const bool contact = (n > 0);
+  if (contact) {
+    applyRotation(xs[0], ys[0], _rotation);
+    _seen_ms = now_ms;
+  }
+  // Loslaat-debounce (#18): de CST9217 meldt tijdens een vasthoudende vinger
+  // af en toe een poll zonder punt. Bij hoge frame-rate pakken we die vaker op;
+  // zonder debounce brak dat aaien af (afstand terug op 0). Pas na
+  // RELEASE_DEBOUNCE_MS zonder contact is de vinger echt weg.
+  const bool touched = contact ||
+      (_prev_touched && now_ms - _seen_ms < RELEASE_DEBOUNCE_MS);
 
   // Down-edge.
   if (touched && !_prev_touched) {
@@ -76,14 +87,14 @@ void Touch::tick(uint32_t now_ms) {
   }
 
   // Positie bijwerken tijdens touch zodat we bij up-edge de eindpositie kennen.
-  if (touched) {
+  if (contact) {
     _last_x = xs[0];
     _last_y = ys[0];
   }
 
   // Up-edge: beoordeel of het een tap of swipe was.
   if (!touched && _prev_touched) {
-    const uint32_t dur = now_ms - _down_ms;
+    const uint32_t dur = _seen_ms - _down_ms;   // tot het laatste echte contact
     const int16_t  dx  = _last_x - _down_x;
     const int16_t  dy  = _last_y - _down_y;
     const int16_t  adx = dx < 0 ? -dx : dx;

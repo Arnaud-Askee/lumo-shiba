@@ -94,6 +94,15 @@ class EyeEngine {
   // Teken huidige state naar de gfx (typisch een Canvas die daarna geflusht wordt).
   void render();
 
+  // Partiele flush (#18): render() wist en tekent alleen de bounding box van
+  // de ogen (unie van vorige en huidige frame). dirty() geeft die rechthoek
+  // in canvas-coords; full=true betekent dat het hele scherm gewist is.
+  struct DirtyRect { int16_t x, y, w, h; bool full; };
+  const DirtyRect& dirty() const { return _dirty; }
+  // Forceer bij de volgende render() een volledige clear (bv. na een menu
+  // of rotatie: de rest van de canvas bevat dan nog andere inhoud).
+  void invalidate() { _full_clear = true; }
+
   const EyeParams& current() const { return _current; }
   const EyeParams& target()  const { return _target;  }
 
@@ -120,6 +129,14 @@ class EyeEngine {
   uint32_t  _shake_start_ms    = 0;
   uint32_t  _shake_duration_ms = 0;
 
+  // Partiele flush: bounding box van de vorige frame.
+  bool      _full_clear = true;
+  int16_t   _prev_x0 = 0, _prev_y0 = 0, _prev_x1 = 0, _prev_y1 = 0;
+  uint16_t  _prev_bg = 0;
+  DirtyRect _dirty{0, 0, 0, 0, true};
+
+  void eyeBounds(int16_t cx, int16_t cy, const EyeParams& p,
+                 int16_t& x0, int16_t& y0, int16_t& x1, int16_t& y1) const;
   void lerpCurrentToward(const EyeParams& t, float alpha);
   void scheduleNextAutoBlink(uint32_t now_ms);
   void drawEye(int16_t cx, int16_t cy, const EyeParams& p, bool is_left);

@@ -1413,6 +1413,40 @@ static void tickSerialCommands() {
   }
 }
 
+// Partiele flush (#18): stuur alleen rechthoek (x,y,w,h) in canvas-coords
+// naar het paneel. De framebuffer staat in paneel-orientatie (rotatie 0), dus
+// de hoeken worden eerst omgerekend zoals Arduino_Canvas::writePixelPreclipped
+// dat doet. CO5300 wil een even kolom/rij-start en even breedte/hoogte.
+static void flushRect(int16_t x, int16_t y, int16_t w, int16_t h) {
+  uint16_t* fb = gfx->getFramebuffer();
+  if (!fb || w <= 0 || h <= 0) return;
+  const int16_t mx = LCD_WIDTH - 1, my = LCD_HEIGHT - 1;
+  const int16_t xa = x, ya = y, xb = x + w - 1, yb = y + h - 1;
+  int16_t c0, r0, c1, r1;   // kolommen/rijen in de framebuffer
+  switch (gfx->getRotation()) {
+    case 1:  c0 = my - yb; c1 = my - ya; r0 = xa;      r1 = xb;      break;
+    case 2:  c0 = mx - xb; c1 = mx - xa; r0 = my - yb; r1 = my - ya; break;
+    case 3:  c0 = ya;      c1 = yb;      r0 = mx - xb; r1 = mx - xa; break;
+    default: c0 = xa;      c1 = xb;      r0 = ya;      r1 = yb;      break;
+  }
+  c0 &= ~1; r0 &= ~1;                  // start even
+  c1 |= 1;  r1 |= 1;                   // eind oneven -> even breedte/hoogte
+  if (c1 > LCD_WIDTH - 1)  c1 = LCD_WIDTH - 1;
+  if (r1 > LCD_HEIGHT - 1) r1 = LCD_HEIGHT - 1;
+  const uint16_t fw = c1 - c0 + 1, fh = r1 - r0 + 1;
+
+  panel->startWrite();
+  panel->writeAddrWindow(c0, r0, fw, fh);
+  if (fw == LCD_WIDTH) {
+    panel->writePixels(fb + (int32_t)r0 * LCD_WIDTH, (uint32_t)fw * fh);
+  } else {
+    for (int16_t r = r0; r <= r1; r++) {
+      panel->writePixels(fb + (int32_t)r * LCD_WIDTH + c0, fw);
+    }
+  }
+  panel->endWrite();
+}
+
 // Render-meting (alleen EYES): gemiddelde en max van render() en flush()
 // in µs, elke 5 s naar serial. Doel uit de spec: render() < 15 ms.
 static void noteRenderTiming(uint32_t render_us, uint32_t flush_us, uint32_t now) {
@@ -1591,10 +1625,14 @@ void loop() {
   static bool     s_menu_drawn    = false;
   if (g_mode == AppMode::EYES) {
     eyes.tick(now);
+    // Na een menu staat er nog andere inhoud op de canvas: volledig wissen.
+    if (s_menu_drawn) eyes.invalidate();
     const uint32_t t0 = micros();
     eyes.render();
     const uint32_t t1 = micros();
-    gfx->flush();
+    const auto& d = eyes.dirty();
+    if (d.full) gfx->flush();
+    else        flushRect(d.x, d.y, d.w, d.h);
     noteRenderTiming(t1 - t0, micros() - t1, now);
     s_menu_drawn = false;   // bij terugkeer naar een menu altijd hertekenen
   } else {
@@ -1618,8 +1656,9 @@ void loop() {
     }
   }
 
-  static uint32_t last_frame = 0;
-  const uint32_t dt = now - last_frame;
-  if (dt < 20) { delay(20 - dt); }
-  last_frame = millis();
+  // Frame-cap op ~50 fps: wacht alleen het restant van 20 ms sinds het begin
+  // van deze frame. (Vroeger werd vanaf het einde van de vorige frame gemeten,
+  // dus dt ~ 0 en kwam er elke frame 20 ms bovenop -- #18.)
+  const uint32_t frame_ms = millis() - now;
+  if (frame_ms < 20) { delay(20 - frame_ms); }
 }

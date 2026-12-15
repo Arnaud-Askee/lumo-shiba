@@ -322,9 +322,21 @@ void EyeEngine::drawEye(int16_t cx, int16_t cy, const EyeParams& p, bool is_left
   }
 }
 
-void EyeEngine::render() {
-  _gfx->fillScreen(_current.color_bg);
+// Bounding box (inclusief) van alles wat drawEye() voor 1 oog tekent, met
+// een paar pixels marge (oogleden +2, lach-ellips +3, wenkbrauw -2).
+void EyeEngine::eyeBounds(int16_t cx, int16_t cy, const EyeParams& p,
+                          int16_t& x0, int16_t& y0, int16_t& x1, int16_t& y1) const {
+  constexpr int16_t M = 4;
+  if (p.heart_shape) {
+    x0 = cx - heart_W / 2 - M;  x1 = cx - heart_W / 2 + heart_W + M;
+    y0 = cy - heart_H / 2 - M;  y1 = cy - heart_H / 2 + heart_H + M;
+  } else {
+    x0 = cx - p.radius_x - M;   x1 = cx + p.radius_x + M;
+    y0 = cy - p.radius_y - M;   y1 = cy + p.radius_y + M;
+  }
+}
 
+void EyeEngine::render() {
   // Shake: amplitude decayt lineair naar 0 over de duration.
   int16_t shake_dx = 0, shake_dy = 0;
   if (_shake_amplitude > 0 && _shake_duration_ms > 0) {
@@ -356,6 +368,37 @@ void EyeEngine::render() {
   const int16_t cy   = _gfx->height() / 2 + EYE_BASE_Y_OFFSET
                        + _current.vertical_off + shake_dy + look_dy + base_dy;
   const int16_t half = _current.eye_spacing / 2;
+
+  // Partiele clear: alleen de unie van de vorige en huidige bounding box
+  // wissen; de rest van de canvas is al achtergrond. Scheelt de fillScreen
+  // van 434 KB PSRAM en (via dirty()) het grootste deel van de flush.
+  int16_t x0, y0, x1, y1, bx0, by0, bx1, by1;
+  eyeBounds(cx - half, cy, _current, x0, y0, x1, y1);
+  eyeBounds(cx + half, cy, _current, bx0, by0, bx1, by1);
+  if (bx0 < x0) x0 = bx0;
+  if (by0 < y0) y0 = by0;
+  if (bx1 > x1) x1 = bx1;
+  if (by1 > y1) y1 = by1;
+  const int16_t W = _gfx->width(), H = _gfx->height();
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > W - 1) x1 = W - 1;
+  if (y1 > H - 1) y1 = H - 1;
+
+  if (_full_clear || _current.color_bg != _prev_bg) {
+    _gfx->fillScreen(_current.color_bg);
+    _dirty = {0, 0, W, H, true};
+    _full_clear = false;
+  } else {
+    const int16_t ux0 = x0 < _prev_x0 ? x0 : _prev_x0;
+    const int16_t uy0 = y0 < _prev_y0 ? y0 : _prev_y0;
+    const int16_t ux1 = x1 > _prev_x1 ? x1 : _prev_x1;
+    const int16_t uy1 = y1 > _prev_y1 ? y1 : _prev_y1;
+    _dirty = {ux0, uy0, (int16_t)(ux1 - ux0 + 1), (int16_t)(uy1 - uy0 + 1), false};
+    _gfx->fillRect(_dirty.x, _dirty.y, _dirty.w, _dirty.h, _current.color_bg);
+  }
+  _prev_x0 = x0; _prev_y0 = y0; _prev_x1 = x1; _prev_y1 = y1;
+  _prev_bg = _current.color_bg;
 
   drawEye(cx - half, cy, _current, /*is_left=*/true);
   drawEye(cx + half, cy, _current, /*is_left=*/false);

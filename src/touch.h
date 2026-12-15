@@ -66,6 +66,7 @@ class Touch {
 
   bool       _prev_touched  = false;
   uint32_t   _down_ms       = 0;
+  uint32_t   _seen_ms       = 0;   // laatste poll met een echt contact
   uint32_t   _last_down_ms  = 0;
   int16_t    _down_x        = 0;
   int16_t    _down_y        = 0;
