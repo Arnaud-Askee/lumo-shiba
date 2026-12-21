@@ -2127,6 +2127,7 @@ static void tickUpsideDown(uint32_t now) {
 }
 
 // Bericht van de dag onder de ogen (#41): de hele dag, alleen als de klok klopt.
+static constexpr const char* DAY_TREE = "*sapin";   // tekent een boompje i.p.v. tekst
 static String g_day_msg;
 static bool   g_day_love = false;    // "aime" in de tekst: roze met een hartje
 
@@ -2143,6 +2144,8 @@ static void tickDayMessage(uint32_t now) {
     struct tm tm_v;
     localtime_r(&t, &tm_v);
     text = days::textFor(tm_v.tm_mon + 1, tm_v.tm_mday);
+    // Kerst (#44): boompje op 24 en 25 december, tenzij er een eigen bericht is.
+    if (!text && tm_v.tm_mon == 11 && (tm_v.tm_mday == 24 || tm_v.tm_mday == 25)) text = DAY_TREE;
     love = text && strstr(text, "aime");
   }
   if (!text) text = "";
@@ -2161,10 +2164,15 @@ static void tickDayMessage(uint32_t now) {
 }
 
 static void drawHeart(int16_t cx, int16_t cy, int16_t r, uint16_t col);
+static constexpr int16_t DAY_TREE_Y = 316;
 
 static void drawDayMessage(uint32_t now) {
   static const int8_t SHIFT[] = {0, 3, 6, 3, 0, -3, -6, -3};
   const int16_t dx = SHIFT[(now / 60000) % 8], dy = SHIFT[(now / 60000 + 2) % 8] / 2;
+  if (g_day_msg == DAY_TREE) {
+    scenes::drawTree(gfx, LCD_WIDTH / 2 + dx, DAY_TREE_Y + dy, now);
+    return;
+  }
   const uint16_t col = g_day_love ? 0xFBD3 : 0xFE8F;
   const int16_t w = (int16_t)g_day_msg.length() * 18 - 3;   // tekstgrootte 3
   gfx->setTextSize(3);
@@ -3081,6 +3089,16 @@ void loop() {
     const auto& d = eyes.dirty();
     if (d.full) gfx->flush();
     else        flushRect(d.x, d.y, d.w, d.h);
+    // De lampjes van het boompje (#44) vallen buiten de ogen: apart flushen,
+    // alleen als ze wisselen.
+    static uint32_t s_tree_phase = 0;
+    if (g_day_msg == DAY_TREE && now / scenes::TREE_BLINK_MS != s_tree_phase) {
+      s_tree_phase = now / scenes::TREE_BLINK_MS;
+      if (!d.full) {
+        flushRect(LCD_WIDTH / 2 - scenes::TREE_W / 2 - 6, DAY_TREE_Y - 3,
+                  scenes::TREE_W + 12, scenes::TREE_H + 6);
+      }
+    }
     noteRenderTiming(t1 - t0, micros() - t1, now);
     s_menu_drawn = false;   // bij terugkeer naar een menu altijd hertekenen
   } else {

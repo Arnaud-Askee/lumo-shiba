@@ -45,7 +45,7 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 - Pickup detection via 6-axis IMU — Lumo gets startled when lifted (eyes only, no bark)
 - Clap after calling his name: he barks (claps are ignored otherwise)
 - Held upside down, he turns green
-- Messages of the day: a short text under the eyes for a whole day, stored on the device (serial command `day 25/12 Joyeux Noel`)
+- Messages of the day: a short text under the eyes for a whole day, stored on the device (serial command `day 01/01 Bonne annee`); on December 24 and 25, a small Christmas tree with blinking lights
 - USB plug/unplug events trigger emotion changes
 - Battery-aware mood — Lumo gets sleepy when low on power
 

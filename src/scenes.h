@@ -19,4 +19,11 @@ void drawSit(Arduino_GFX* g, uint32_t t, int32_t eat_ms);
 // Ondersteboven (#41): misselijke groene kop, zoals de emoji.
 void drawSick(Arduino_GFX* g, uint32_t t);
 
+// Kerstboompje onder de ogen (#44). (cx, top) = punt van de ster; past in
+// TREE_W x TREE_H rond cx. De lampjes wisselen elke TREE_BLINK_MS.
+constexpr int16_t  TREE_W        = 104;
+constexpr int16_t  TREE_H        = 112;
+constexpr uint32_t TREE_BLINK_MS = 600;
+void drawTree(Arduino_GFX* g, int16_t cx, int16_t top, uint32_t t);
+
 }  // namespace scenes

@@ -294,4 +294,35 @@ void drawSick(Arduino_GFX* g, uint32_t t) {
   }
 }
 
+// --- Kerstboom ------------------------------------------------------------------
+void drawTree(Arduino_GFX* g, int16_t cx, int16_t top, uint32_t t) {
+  constexpr uint16_t GREEN = rgb(0x2E9E4F), GREEN_D = rgb(0x1F7A3A), GOLD = rgb(0xFFD23F);
+  g->fillRect(cx - 7, top + 94, 14, 16, rgb(0x8A5A3C));
+  // Drie lagen, van onder naar boven, elk met een donkere onderrand.
+  struct Layer { int16_t y0, y1, half; };
+  static const Layer L[] = {{46, 96, 48}, {28, 70, 36}, {12, 44, 24}};
+  for (const auto& l : L) {
+    g->fillTriangle(cx, top + l.y0, cx - l.half, top + l.y1, cx + l.half, top + l.y1, GREEN);
+    g->fillRoundRect(cx - l.half + 3, top + l.y1 - 4, 2 * l.half - 6, 5, 2, GREEN_D);
+  }
+  // Ster met vijf punten.
+  for (int i = 0; i < 5; i++) {
+    const float a = -(float)M_PI / 2 + i * TAU / 5;
+    g->fillTriangle(cx + cosf(a) * 12, top + 12 + sinf(a) * 12,
+                    cx + cosf(a + TAU / 4) * 5, top + 12 + sinf(a + TAU / 4) * 5,
+                    cx + cosf(a - TAU / 4) * 5, top + 12 + sinf(a - TAU / 4) * 5, GOLD);
+  }
+  g->fillCircle(cx, top + 12, 5, GOLD);
+  // Lampjes: om en om fel en gedoofd.
+  static const int8_t   P[][2] = {{-8, 34}, {9, 38}, {-20, 60}, {2, 57}, {21, 62},
+                                  {-31, 86}, {-10, 80}, {12, 84}, {33, 87}};
+  static const uint16_t ON[]   = {rgb(0xFF4D4D), rgb(0xFFD23F), rgb(0x5BC0FF), rgb(0xFF7AC6)};
+  static const uint16_t OFF[]  = {rgb(0x8A2A2A), rgb(0x8A7222), rgb(0x2F6688), rgb(0x8A3F6A)};
+  const uint32_t phase = t / TREE_BLINK_MS;
+  for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) {
+    const bool on = (i + phase) % 2 == 0;
+    g->fillCircle(cx + P[i][0], top + P[i][1], on ? 5 : 4, (on ? ON : OFF)[i % 4]);
+  }
+}
+
 }  // namespace scenes
