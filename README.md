@@ -62,14 +62,9 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 - Large time, localized day and date, and a 60-dot seconds ring in the eye color
 - Swipe right, tap or press the button to go back to the eyes
 
-**Weather** (swipe left from the clock — needs Wi-Fi)
-- Weather icon, current temperature and today's min / max for the location found from your internet connection
+**Weather** (swipe left from the clock — comes from the phone app)
+- Weather icon, current temperature and today's min / max for your phone's location
 - Refreshed every 30 min; shown greyed out as "offline" when the data is more than 3 h old
-
-**Wi-Fi** (Settings → Wi-Fi → Set up)
-- Lumo opens a temporary network `Lumo-XXXX` (password shown on screen); join it with your phone and pick your Wi-Fi on the page that opens (or http://192.168.4.1)
-- Every 30 min Lumo connects briefly, sets its clock (NTP + time zone from IP geolocation), fetches the weather, then turns Wi-Fi off again to save battery
-- Serial commands: `wifi sync` (refresh now), `wifi portal`
 
 **Photos** (swipe right from the eyes)
 - Shows your own photos full screen; swipe up / down for the next / previous one, in a loop

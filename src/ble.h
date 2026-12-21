@@ -5,7 +5,7 @@
 // Bluetooth Low Energy voor de Android-app (#10).
 //
 // GATT-service "Lumo" (UUID-basis 5b1a0000-6c75-4d6f-9e2a-8f3c1d2e4b70):
-//   ...0001 INFO      read          JSON: fw, batterij, laden, foto's, wifi
+//   ...0001 INFO      read          JSON: fw, batterij, laden, foto's
 //   ...0002 SETTINGS  read/write/notify  JSON: eye_color (RGB565), volume
 //                                   0-100, lang (fr/en/nl/es), orientation
 //                                   0-3, brightness 20-255
@@ -38,7 +38,6 @@ void begin();                       // naam "Lumo-XXXX"
 // geheugen meer ("BLE_INIT: Malloc failed"). Daarna antwoordde de GATT-server
 // niet meer tot een herstart. Geldt ook voor latere begin()'s.
 void allowAdvertising();
-void end();                         // BLE helemaal uit (geeft ~90 KB intern RAM vrij)
 bool active();
 bool connected();
 

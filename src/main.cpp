@@ -13,6 +13,7 @@
 //   - Swipe omhoog of rechts in MENU -> terug naar EYES
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <Arduino_GFX_Library.h>
 #include <Wire.h>
 #include <string.h>
@@ -27,7 +28,7 @@
 #include "eye_engine.h"
 #include "i18n.h"
 #include "imu.h"
-#include "net.h"
+#include "weather.h"
 #include "pin_config.h"
 #include "photos.h"
 #include "power.h"
@@ -111,8 +112,7 @@ enum class AppMode : uint8_t {
   ORIENTATION,
   CLOCK,        // grote klok + datum + seconde-ring (#6)
   PHOTO,        // foto's uit LittleFS, verticaal swipen (#19)
-  WEATHER,      // weer via Wi-Fi + Open-Meteo (#21)
-  WIFI,         // Wi-Fi-instellingen + configuratie-portaal (#20)
+  WEATHER,      // weer van de telefoon (#21)
   WALK,         // spraak "balade": shiba wandelt over een pad (#26)
   AGENDA,       // afspraken + mails van de telefoon (#23)
   MEDIA,        // muziek op de telefoon: hoes, titel, artiest (#28)
@@ -126,7 +126,7 @@ static bool modeIsCarousel();
 // --- Menu layout ----------------------------------------------------------
 
 enum class Icon : uint8_t {
-  BATTERY, VOLUME, COLOR, TIME, SETTINGS, LANGUAGE, ORIENTATION, WIFI
+  BATTERY, VOLUME, COLOR, TIME, SETTINGS, LANGUAGE, ORIENTATION
 };
 
 struct MenuButton {
@@ -148,12 +148,11 @@ static const MenuButton MENU_BUTTONS[4] = {
   { 346, 330, 130, 110, 0xC618, Icon::SETTINGS, i18n::T::MENU_SETTINGS, AppMode::SETTINGS },
 };
 
-// Instellingen-submenu: 4 tegels in de hoeken, zoals het hoofdmenu.
-static const MenuButton SETTINGS_BUTTONS[4] = {
+// Instellingen-submenu: 2 tegels boven, 1 onder in het midden.
+static const MenuButton SETTINGS_BUTTONS[3] = {
   { 120, 130, 130, 110, 0xFFE0, Icon::TIME,        i18n::T::MENU_TIME,        AppMode::TIME        },
   { 346, 130, 130, 110, 0x07FF, Icon::LANGUAGE,    i18n::T::MENU_LANGUAGE,    AppMode::LANGUAGE    },
-  { 120, 330, 130, 110, 0xFD20, Icon::ORIENTATION, i18n::T::MENU_ORIENTATION, AppMode::ORIENTATION },
-  { 346, 330, 130, 110, 0x5EBF, Icon::WIFI,        i18n::T::MENU_WIFI,        AppMode::WIFI        },
+  { 233, 345, 150, 110, 0xFD20, Icon::ORIENTATION, i18n::T::MENU_ORIENTATION, AppMode::ORIENTATION },
 };
 
 static bool pointInButton(const TouchPoint& p, const MenuButton& b) {
@@ -348,13 +347,6 @@ static void drawOrientationIcon(int16_t cx, int16_t cy, uint16_t color) {
   gfx->fillTriangle(cx + 5, cy + 26, cx + 12, cy + 21, cx + 12, cy + 30, color);
 }
 
-static void drawWifiIcon(int16_t cx, int16_t cy, uint16_t color) {
-  // Drie bogen (bovenkant) + stip; 270 graden = recht omhoog.
-  gfx->fillArc(cx, cy + 16, 34, 28, 225, 315, color);
-  gfx->fillArc(cx, cy + 16, 22, 16, 225, 315, color);
-  gfx->fillCircle(cx, cy + 14, 5, color);
-}
-
 static void drawIcon(Icon icon, int16_t cx, int16_t cy, uint16_t color) {
   switch (icon) {
     case Icon::BATTERY:     drawBatteryIcon(cx, cy);            break;
@@ -364,7 +356,6 @@ static void drawIcon(Icon icon, int16_t cx, int16_t cy, uint16_t color) {
     case Icon::SETTINGS:    drawSettingsIcon(cx, cy, color);    break;
     case Icon::LANGUAGE:    drawLanguageIcon(cx, cy, color);    break;
     case Icon::ORIENTATION: drawOrientationIcon(cx, cy, color); break;
-    case Icon::WIFI:        drawWifiIcon(cx, cy, color);        break;
   }
 }
 
@@ -1110,8 +1101,6 @@ static String infoJson() {
   d["fs_used"]  = photos::usedBytes();
   d["up_n"]     = g_photo_up_n;
   d["up_ok"]    = g_photo_up_ok;
-  const net::Status ns = net::status();
-  d["wifi"]   = ns.ssid;
   d["voice"]  = voice::running();
   String out;
   serializeJson(d, out);
@@ -1162,26 +1151,6 @@ static void applySettingsJson(const String& json) {
 static String g_ble_last_settings;
 
 static void tickBle(uint32_t now) {
-  // Radio-arbitrage (#10): Wi-Fi-sync/portaal en BLE passen niet tegelijk in
-  // het interne RAM. Een sync wacht tot de app los is; het portaal niet.
-  if (net::radioWanted()) {
-    if (ble::active() && (!ble::connected() || net::portalWanted())) ble::end();
-    if (!ble::active()) net::grantRadio();
-    return;
-  }
-  if (!ble::active()) {
-    // BLE heeft ~100 KB aaneengesloten intern RAM nodig. Na een Wi-Fi-sync
-    // is dat er niet altijd (fragmentatie): dan niet starten -- een
-    // mislukte init hangt de loop op. Om de 10 s opnieuw kijken.
-    static uint32_t last_try = 0;
-    if (now - last_try < 10000) return;
-    last_try = now;
-    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 100 * 1024) return;
-    ble::begin();
-    g_ble_last_settings = "";    // nieuwe characteristic: opnieuw vullen
-    return;
-  }
-
   {
     static uint32_t last_adv = 0;
     if (now - last_adv > 5000) {
@@ -1202,14 +1171,14 @@ static void tickBle(uint32_t now) {
   if (ble::takeWeather(json)) {
     JsonDocument d;
     if (!deserializeJson(d, json) && d["temp"].is<float>()) {
-      net::Weather w{};
+      weather::Weather w{};
       w.valid  = true;
       w.temp   = d["temp"];
       w.tmin   = d["tmin"] | w.temp;
       w.tmax   = d["tmax"] | w.temp;
       w.code   = d["code"] | 0;
       w.is_day = d["is_day"] | true;
-      net::setWeatherFromApp(w, d["city"] | "");
+      weather::set(w, d["city"] | "");
     }
   }
 
@@ -1292,12 +1261,26 @@ static void printMem() {
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
+// Wi-Fi is weg (#39): een eerder opgeslagen netwerk + wachtwoord wissen, ook
+// de kopie die de Wi-Fi-driver zelf bewaarde.
+static void forgetWifi() {
+  for (const char* ns : {"wifi", "nvs.net80211"}) {
+    Preferences p;
+    if (!p.begin(ns, true)) continue;   // bestaat niet
+    p.end();
+    if (p.begin(ns, false)) {
+      p.clear();
+      p.end();
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   g_mem_boot = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   delay(200);
   Serial.println("Lumo boot");
-  // Interne RAM is krap met ESP-SR + Wi-Fi + BLE: gewone malloc() vanaf 64
+  // Interne RAM is krap met ESP-SR + BLE: gewone malloc() vanaf 64
   // bytes naar de PSRAM (8 MB). Drivers die interne/DMA-RAM nodig hebben
   // vragen die expliciet aan met heap_caps_malloc() en blijven intern.
   heap_caps_malloc_extmem_enable(64);
@@ -1336,9 +1319,9 @@ void setup() {
   if (!power_mgr.begin())  Serial.println("doorgaan zonder power-info");
   if (!clock_rtc.begin())  Serial.println("doorgaan zonder RTC");
   photos::begin();
-  net::begin();
+  forgetWifi();
   g_mem_pre_ble = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-  ble::begin();            // Android-app (#10); gaat uit tijdens Wi-Fi-syncs
+  ble::begin();            // Android-app (#10); 
   g_mem_post_ble = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   // Spraak pas NA BLE starten: ESP-SR pakt bij het starten intern RAM. Liep
   // dat gelijk op met de BLE-init (na een diepe slaap gaat het opstarten
@@ -1737,7 +1720,7 @@ static void drawDegreeText(int16_t cx, int16_t cy, int16_t value, uint8_t size,
 
 static void renderWeather() {
   gfx->fillScreen(0x0000);
-  const net::Weather w = net::weather();
+  const weather::Weather& w = weather::get();
   if (!w.valid) {
     drawCloud(LCD_WIDTH / 2, 160, 64, WX_DARK);
     drawCenteredText(i18n::t(i18n::T::WEATHER_NONE), 270, 3, 0xFFFF);
@@ -1780,10 +1763,9 @@ static void renderWeather() {
   drawDegreeText(318, my, (int16_t)lroundf(w.tmax), 3, 0xFFFF);
 
   // Plaats (of "offline" als de data oud zijn).
-  const net::Status st = net::status();
   char line[28];
   if (stale) strlcpy(line, i18n::t(i18n::T::WEATHER_STALE), sizeof(line));
-  else       strlcpy(line, st.city, sizeof(line));
+  else       strlcpy(line, w.city, sizeof(line));
   drawCenteredText(line, 408, 2, 0x9CD3);
 }
 
@@ -1958,89 +1940,6 @@ static void tickAgendaReminder(uint32_t now_ms) {
     audio.playScream();              // korte blaf
     noteInteraction();
     return;
-  }
-}
-
-// --- Wi-Fi-instellingen (#20) ---------------------------------------------------
-static constexpr int16_t WIFI_BTN_CX = LCD_WIDTH / 2;
-static constexpr int16_t WIFI_BTN_CY = 330;
-static constexpr int16_t WIFI_BTN_W  = 230;
-static constexpr int16_t WIFI_BTN_H  = 60;
-
-static void drawWifiButton(const char* label, uint16_t bg) {
-  gfx->fillRoundRect(WIFI_BTN_CX - WIFI_BTN_W / 2, WIFI_BTN_CY - WIFI_BTN_H / 2,
-                     WIFI_BTN_W, WIFI_BTN_H, WIFI_BTN_H / 2, bg);
-  const int16_t tw = (int16_t)strlen(label) * 18;
-  gfx->setTextSize(3);
-  gfx->setTextColor(0x0000);
-  gfx->setCursor(WIFI_BTN_CX - tw / 2, WIFI_BTN_CY - 12);
-  gfx->print(label);
-}
-
-static void renderWifiScreen() {
-  gfx->fillScreen(0x0000);
-  const net::Status st = net::status();
-  drawWifiIcon(LCD_WIDTH / 2, 62, 0x5EBF);
-  drawCenteredText(i18n::t(i18n::T::MENU_WIFI), 112, 3, 0xFFFF);
-
-  if (st.state == net::State::PORTAL) {
-    drawCenteredText(i18n::t(i18n::T::WIFI_ON_PHONE), 158, 2, 0x9CD3);
-    drawCenteredText(st.ap_name, 192, 3, 0xFFFF);
-    drawCenteredText(i18n::t(i18n::T::WIFI_PASSWORD), 228, 2, 0x9CD3);
-    drawCenteredText(st.ap_pass, 260, 3, 0xFD20);
-    drawCenteredText(i18n::t(i18n::T::WIFI_THEN_OPEN), 292, 2, 0x8410);
-    // Knop iets lager zodat de instructies ruimte hebben.
-    gfx->fillRoundRect(WIFI_BTN_CX - 100, 345, 200, 50, 25, 0x4208);
-    const char* c = i18n::t(i18n::T::WIFI_CANCEL);
-    gfx->setTextSize(2);
-    gfx->setTextColor(0xFFFF);
-    gfx->setCursor(WIFI_BTN_CX - (int16_t)strlen(c) * 6, 362);
-    gfx->print(c);
-    return;
-  }
-
-  if (st.state == net::State::NOT_CONFIGURED) {
-    drawCenteredText(i18n::t(i18n::T::WIFI_NOT_SET), 190, 2, 0x8410);
-  } else {
-    drawCenteredText(st.ssid, 165, 2, 0xFFFF);
-    char line[32];
-    uint16_t col = 0x8410;
-    if (st.state == net::State::CONNECTING) {
-      strlcpy(line, i18n::t(i18n::T::WIFI_CONNECTING), sizeof(line));
-    } else if (st.last_ok && st.last_sync) {
-      struct tm tm_v;
-      localtime_r(&st.last_sync, &tm_v);
-      snprintf(line, sizeof(line), "%s %02d:%02d", i18n::t(i18n::T::WIFI_SYNCED),
-               tm_v.tm_hour, tm_v.tm_min);
-      col = 0x07E0;
-    } else if (!st.last_ok && st.last_sync == 0 && st.city[0] == '\0') {
-      strlcpy(line, i18n::t(i18n::T::WIFI_WAITING), sizeof(line));
-    } else {
-      strlcpy(line, i18n::t(i18n::T::WIFI_FAILED), sizeof(line));
-      col = 0xF9A6;
-    }
-    drawCenteredText(line, 200, 2, col);
-    if (st.city[0]) drawCenteredText(st.city, 235, 2, 0x9CD3);
-  }
-  drawWifiButton(i18n::t(i18n::T::WIFI_SETUP), 0xFD20);
-  drawCenteredText(i18n::t(i18n::T::HINT_SWIPE_BACK), 400, 2, 0x8410);
-}
-
-static void handleWifiInput(TouchEvent te) {
-  const bool portal = net::status().state == net::State::PORTAL;
-  if (te == TouchEvent::SWIPE_UP) {
-    if (portal) net::stopPortal();
-    g_mode = AppMode::SETTINGS;
-    return;
-  }
-  if (te != TouchEvent::SINGLE_TAP) return;
-  const TouchPoint p = touch.lastTapPoint();
-  if (!p.valid) return;
-  if (portal) {
-    if (p.y >= 330 && p.y <= 410) net::stopPortal();   // "Annuler"
-  } else if (abs(p.x - WIFI_BTN_CX) <= WIFI_BTN_W / 2 &&
-             abs(p.y - WIFI_BTN_CY) <= WIFI_BTN_H / 2 + 10) {
-    net::startPortal();
   }
 }
 
@@ -2551,12 +2450,9 @@ static void tickScreenSaver(uint32_t now) {
     panel->setBrightness(target);
   }
 
-  // Uitzondering: het Wi-Fi-portaal; dan staat de gebruiker op zijn telefoon.
-  const bool portal_open = g_mode == AppMode::WIFI &&
-                           net::status().state == net::State::PORTAL;
-  // En de muziek-hoes zolang er muziek speelt (#28).
+  // Uitzondering: de muziek-hoes zolang er muziek speelt (#28).
   const bool music_on = g_mode == AppMode::MEDIA && phone::media().playing;
-  if (g_mode != AppMode::EYES && !portal_open && !music_on && idle >= MODULE_IDLE_RETURN_MS) {
+  if (g_mode != AppMode::EYES && !music_on && idle >= MODULE_IDLE_RETURN_MS) {
     Serial.println("[scherm] module idle -> ogen");
     g_mode = AppMode::EYES;   // tijd staat al in de RTC (handleTimeTap)
   }
@@ -2632,14 +2528,8 @@ static void tickSerialCommands() {
         Wire.requestFrom((uint8_t)a, (uint8_t)1);
         Serial.printf("[i2c] r %02X %02X = %02X\n", a, r, Wire.available() ? Wire.read() : 0xEE);
       }
-    } else if (strcmp(line, "wifi sync") == 0) {
-      net::requestSync();
-      Serial.println("[net] sync gevraagd");
-    } else if (strcmp(line, "wifi portal") == 0) {
-      net::startPortal();
-      g_mode = AppMode::WIFI;
     } else if (line[0] != '\0') {
-      Serial.println("[cmd] onbekend; gebruik: pupil on|off, voice, phon, rec, walk, i2c r|w, wifi sync, wifi portal");
+      Serial.println("[cmd] onbekend; gebruik: pupil on|off, voice, phon, rec, walk, i2c r|w, ble, mem, temp, sleep");
     }
   }
 }
@@ -2760,9 +2650,8 @@ static uint32_t menuScreenKey() {
       mix(getGlobalEyeColor());
       break;
     case AppMode::WEATHER:
-    case AppMode::WIFI:
-      // Nieuwe data of status uit de net-task; per minuut voor "offline"/tijd.
-      mix(net::version());
+      // Nieuwe data van de telefoon; per minuut voor "offline".
+      mix(weather::version());
       mix(static_cast<uint32_t>(time(nullptr) / 60));
       mix(getGlobalEyeColor());
       break;
@@ -2784,8 +2673,6 @@ void loop() {
   settings.tick(now);
   tickSerialCommands();
   tickBootButton(now);
-  // NTP heeft de systeemtijd gezet: RTC hier schrijven (I2C-bus is van loop()).
-  if (net::takeRtcSavePending()) clock_rtc.saveSystemTimeToRtc();
 
   // Interactie-activiteit detecteren voor het deep-sleep timeout.
   if (imu.peekEvent() != MotionEvent::NONE || touch.peekEvent() != TouchEvent::NONE ||
@@ -2859,7 +2746,6 @@ void loop() {
         case AppMode::CLOCK:    handleClockInput(te);        break;
         case AppMode::PHOTO:    handlePhotoInput(te);        break;
         case AppMode::WEATHER:  handleWeatherInput(te);      break;
-        case AppMode::WIFI:     handleWifiInput(te);         break;
         case AppMode::AGENDA:   handleAgendaInput(te);       break;
         case AppMode::MEDIA:    handleMediaInput(te);        break;
         case AppMode::WALK:     g_mode = AppMode::EYES;      break;   // tik = stoppen
@@ -2968,7 +2854,6 @@ void loop() {
         case AppMode::CLOCK:       renderClock();             break;
         case AppMode::PHOTO:       renderPhoto();             break;
         case AppMode::WEATHER:     renderWeather();           break;
-        case AppMode::WIFI:        renderWifiScreen();        break;
         case AppMode::AGENDA:      renderAgenda();            break;
         case AppMode::MEDIA:       renderMedia();             break;
         case AppMode::EYES:

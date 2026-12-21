@@ -307,22 +307,6 @@ void begin() {
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
-// Wi-Fi en BLE passen niet samen in het interne RAM (naast ESP-SR): voor een
-// Wi-Fi-sync gaat BLE even helemaal uit. deinit() ruimt server en
-// characteristics op; begin() bouwt alles opnieuw.
-void end() {
-  if (!g_active) return;
-  const uint32_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-  g_active    = false;
-  g_info      = nullptr;
-  g_settings  = nullptr;
-  g_server    = nullptr;
-  g_connected = false;
-  BLEDevice::deinit(false);
-  Serial.printf("[ble] uit (intern %u -> %u)\n", (unsigned)before,
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-}
-
 bool active() { return g_active; }
 bool connected() { return g_active && g_connected; }
 
