@@ -178,6 +178,7 @@ Command take() {
 }
 
 bool running() { return g_running; }
+bool settled() { return g_running || g_start_err != 0; }
 
 void printStatus() {
   lumo_sr_stats_t st{};

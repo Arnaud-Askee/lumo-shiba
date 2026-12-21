@@ -124,6 +124,21 @@ class LumoDevice {
   final settings = ValueNotifier<LumoSettings?>(null);
   final info = ValueNotifier<LumoInfo?>(null);
   int _mtu = 23;
+  bool _linkUp = false;   // lien BLE établi (avant même la fin de la lecture)
+  int _misses = 0;        // lectures INFO ratées d'affilée
+
+  /// Toute opération GATT passe ici (#36). Lien coupé : refuser tout de suite,
+  /// sinon flutter_reactive_ble ouvre une connexion fantôme sans limite de
+  /// temps, que la tentative suivante réutilise. Et jamais d'attente infinie.
+  Future<T> _op<T>(Future<T> Function() f) {
+    if (!_linkUp) return Future.error(StateError('Chien déconnecté'));
+    return f().timeout(const Duration(seconds: 10));
+  }
+
+  Future<void> _write(Uuid c, List<int> value) =>
+      _op(() => _ble.writeCharacteristicWithResponse(_char(c), value: value));
+
+  Future<List<int>> _read(Uuid c) => _op(() => _ble.readCharacteristic(_char(c)));
 
   QualifiedCharacteristic _char(Uuid c) => QualifiedCharacteristic(
       serviceId: LumoUuids.service, characteristicId: c, deviceId: id);
@@ -136,14 +151,17 @@ class LumoDevice {
         .listen((u) async {
       switch (u.connectionState) {
         case DeviceConnectionState.connected:
+          if (_linkUp) return;   // l'état peut être annoncé deux fois
+          _linkUp = true;
           try {
-            _mtu = await _ble.requestMtu(deviceId: id, mtu: 247);
-            await _ble.discoverAllServices(id);
+            _mtu = await _op(() => _ble.requestMtu(deviceId: id, mtu: 247));
+            await _op(() => _ble.discoverAllServices(id));
             await refreshInfo();
             await _readSettings();
             _settingsSub = _ble
                 .subscribeToCharacteristic(_char(LumoUuids.settings))
                 .listen(_onSettings, onError: (_) {});
+            if (!_linkUp) throw StateError('Connexion perdue');
             connected.value = true;
             if (!ready.isCompleted) ready.complete();
           } catch (e) {
@@ -151,6 +169,7 @@ class LumoDevice {
           }
           break;
         case DeviceConnectionState.disconnected:
+          _linkUp = false;
           connected.value = false;
           if (!ready.isCompleted) {
             ready.completeError(StateError('Connexion refusée'));
@@ -160,16 +179,40 @@ class LumoDevice {
           break;
       }
     }, onError: (Object e) {
+      _linkUp = false;
       connected.value = false;
       if (!ready.isCompleted) ready.completeError(e);
     });
-    return ready.future;
+    // Limite globale : l'appelant ferme alors la connexion et recommence.
+    return ready.future.timeout(const Duration(seconds: 25));
   }
 
   Future<void> disconnect() async {
-    await _settingsSub?.cancel();
-    await _conn?.cancel();
+    _linkUp = false;
     connected.value = false;
+    // Les deux annulations partent ensemble : si l'une reste bloquée sur un
+    // lien mort, l'autre libère quand même la connexion.
+    try {
+      await Future.wait([
+        _settingsSub?.cancel() ?? Future<void>.value(),
+        _conn?.cancel() ?? Future<void>.value(),
+      ]).timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
+  /// Le chien répond-il encore ? Un lien peut mourir sans que l'appli soit
+  /// prévenue : après deux lectures ratées, on le déclare perdu.
+  Future<void> checkAlive() async {
+    if (!connected.value) return;
+    try {
+      await refreshInfo();
+      _misses = 0;
+    } catch (_) {
+      if (++_misses >= 2) {
+        _linkUp = false;
+        connected.value = false;
+      }
+    }
   }
 
   void _onSettings(List<int> data) {
@@ -180,19 +223,18 @@ class LumoDevice {
   }
 
   Future<void> _readSettings() async {
-    _onSettings(await _ble.readCharacteristic(_char(LumoUuids.settings)));
+    _onSettings(await _read(LumoUuids.settings));
   }
 
   Future<void> refreshInfo() async {
-    final data = await _ble.readCharacteristic(_char(LumoUuids.info));
+    final data = await _read(LumoUuids.info);
     info.value =
         LumoInfo.fromJson(jsonDecode(utf8.decode(data)) as Map<String, dynamic>);
   }
 
   Future<void> writeSettings(LumoSettings s) async {
     settings.value = s;
-    await _ble.writeCharacteristicWithResponse(_char(LumoUuids.settings),
-        value: utf8.encode(jsonEncode(s.toJson())));
+    await _write(LumoUuids.settings, utf8.encode(jsonEncode(s.toJson())));
   }
 
   /// Heure locale « naïve » (comme le chien la stocke) : secondes Unix + décalage
@@ -201,25 +243,22 @@ class LumoDevice {
     final now = DateTime.now();
     final local = now.millisecondsSinceEpoch ~/ 1000 + now.timeZoneOffset.inSeconds;
     final b = ByteData(4)..setUint32(0, local, Endian.little);
-    await _ble.writeCharacteristicWithResponse(_char(LumoUuids.time),
-        value: b.buffer.asUint8List());
+    await _write(LumoUuids.time, b.buffer.asUint8List());
   }
 
   Future<void> sendWeather(LumoWeather w) async {
-    await _ble.writeCharacteristicWithResponse(_char(LumoUuids.weather),
-        value: utf8.encode(jsonEncode(w.toJson())));
+    await _write(LumoUuids.weather, utf8.encode(jsonEncode(w.toJson())));
   }
 
   /// Envoie une photo (JPEG 464x464) au chien, en morceaux. [progress] reçoit
   /// 0..1. Attend la confirmation du chien (INFO up_n) : true = enregistrée.
   Future<bool> uploadPhoto(Uint8List jpeg, {void Function(double)? progress}) async {
-    final c = _char(LumoUuids.photo);
     await refreshInfo();
     final before = info.value?.upN ?? 0;
     final start = ByteData(5)
       ..setUint8(0, 1)
       ..setUint32(1, jpeg.length, Endian.little);
-    await _ble.writeCharacteristicWithResponse(c, value: start.buffer.asUint8List());
+    await _write(LumoUuids.photo, start.buffer.asUint8List());
     final chunk = (_mtu - 3 - 5).clamp(20, 239);
     for (var off = 0; off < jpeg.length; off += chunk) {
       final end = (off + chunk).clamp(0, jpeg.length);
@@ -227,10 +266,10 @@ class LumoDevice {
         ..addByte(2)
         ..add((ByteData(4)..setUint32(0, off, Endian.little)).buffer.asUint8List())
         ..add(jpeg.sublist(off, end));
-      await _ble.writeCharacteristicWithResponse(c, value: b.takeBytes());
+      await _write(LumoUuids.photo, b.takeBytes());
       progress?.call(end / jpeg.length);
     }
-    await _ble.writeCharacteristicWithResponse(c, value: [3]);
+    await _write(LumoUuids.photo, [3]);
     // Le chien écrit en flash puis met INFO à jour.
     for (var i = 0; i < 30; i++) {
       await Future.delayed(const Duration(milliseconds: 500));

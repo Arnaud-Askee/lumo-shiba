@@ -29,6 +29,7 @@ void begin();
 Command take();
 
 bool running();
+bool settled();   // laden klaar (gelukt of mislukt): het geheugen is weer rustig
 
 // Diagnose naar serial (commando "voice").
 void printStatus();

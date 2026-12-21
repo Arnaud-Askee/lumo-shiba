@@ -1188,6 +1188,12 @@ static void tickBle(uint32_t now) {
       last_adv = now;
       ble::keepAdvertising();
     }
+    // Noodgeval: na 20 s hoe dan ook zichtbaar, ook zonder spraak.
+#ifdef LUMO_NO_VOICE
+    ble::allowAdvertising();
+#else
+    if (voice::settled() || now > 20000) ble::allowAdvertising();
+#endif
   }
 
   String json;

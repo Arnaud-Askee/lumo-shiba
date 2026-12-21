@@ -176,7 +176,22 @@ class PhotoCb : public BLECharacteristicCallbacks {
   }
 };
 
+bool              g_adv_allowed  = false;
+volatile bool     g_link_alive   = false;   // de telefoon wisselde een MTU uit
+volatile uint32_t g_link_up_ms   = 0;
+volatile uint16_t g_link_handle  = 0;
+
 class ServerCb : public BLEServerCallbacks {
+  // De appli en het relais vragen allebei meteen een MTU: blijft die uit, dan
+  // is de verbinding dood (zie keepAdvertising()).
+  void onConnect(BLEServer*, ble_gap_conn_desc* d) override {
+    g_link_handle = d->conn_handle;
+    g_link_alive  = false;
+    g_link_up_ms  = millis();
+  }
+  void onMtuChanged(BLEServer*, ble_gap_conn_desc*, uint16_t) override {
+    g_link_alive = true;
+  }
   void onConnect(BLEServer*) override {
     g_connected = true;
     Serial.println("[ble] app verbonden");
@@ -184,7 +199,7 @@ class ServerCb : public BLEServerCallbacks {
   void onDisconnect(BLEServer* s) override {
     g_connected = false;
     Serial.println("[ble] app los -- opnieuw adverteren");
-    s->startAdvertising();
+    if (g_adv_allowed) s->startAdvertising();
   }
 };
 
@@ -286,7 +301,7 @@ void begin() {
   BLEAdvertising* adv = BLEDevice::getAdvertising();
   adv->addServiceUUID(SERVICE_UUID);
   adv->setScanResponse(true);
-  BLEDevice::startAdvertising();
+  if (g_adv_allowed) BLEDevice::startAdvertising();
   g_active = true;
   Serial.printf("[ble] aan als %s (intern %u -> %u)\n", name, (unsigned)before,
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -311,9 +326,26 @@ void end() {
 bool active() { return g_active; }
 bool connected() { return g_active && g_connected; }
 
+void allowAdvertising() {
+  if (g_adv_allowed) return;
+  g_adv_allowed = true;
+  if (!g_active) return;
+  Serial.printf("[ble] zichtbaar (intern vrij %u, grootste blok %u)\n",
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  BLEDevice::startAdvertising();
+}
+
 void keepAdvertising() {
-  if (!g_active || !g_server) return;
-  if (g_server->getConnectedCount() > 0) return;
+  if (!g_active || !g_server || !g_adv_allowed) return;
+  if (g_server->getConnectedCount() > 0) {
+    if (!g_link_alive && millis() - g_link_up_ms > 20000) {
+      Serial.println("[ble] verbinding antwoordt niet -> verbreken");
+      g_link_up_ms = millis();
+      g_server->disconnect(g_link_handle);
+    }
+    return;
+  }
   BLEAdvertising* adv = BLEDevice::getAdvertising();
   if (adv && !adv->isAdvertising()) {
     Serial.println("[ble] niet verbonden en niet adverterend -> opnieuw adverteren");
@@ -328,8 +360,9 @@ void printDiag() {
     return;
   }
   BLEAdvertising* adv = BLEDevice::getAdvertising();
-  Serial.printf("[ble] actief, verbonden-vlag %d, verbindingen %u, adverteert %d\n",
+  Serial.printf("[ble] actief, verbonden-vlag %d, verbindingen %u, leeft %d, adverteert %d\n",
                 (int)g_connected, (unsigned)g_server->getConnectedCount(),
+                (int)g_link_alive,
                 adv ? (int)adv->isAdvertising() : -1);
 }
 

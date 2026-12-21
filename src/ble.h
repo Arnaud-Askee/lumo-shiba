@@ -32,7 +32,12 @@
 // toepassen (I2C, scherm, NVS) gebeurt in loop() via de take*()-functies.
 namespace ble {
 
-void begin();                       // naam "Lumo-XXXX", start adverteren
+void begin();                       // naam "Lumo-XXXX"
+// Pas zichtbaar worden als ESP-SR geladen is (#36): de telefoon verbindt
+// binnen een seconde opnieuw, en een verbinding midden in het laden kreeg geen
+// geheugen meer ("BLE_INIT: Malloc failed"). Daarna antwoordde de GATT-server
+// niet meer tot een herstart. Geldt ook voor latere begin()'s.
+void allowAdvertising();
 void end();                         // BLE helemaal uit (geeft ~90 KB intern RAM vrij)
 bool active();
 bool connected();

@@ -164,6 +164,7 @@ class RelayService : Service() {
 
     /** Nouveau chien choisi : repartir de zéro. */
     fun reconnect() {
+        h.removeCallbacks(setupTimeout)
         ready = false
         busy = false
         queue.clear()
@@ -201,6 +202,9 @@ class RelayService : Service() {
     }
 
     // --- Connexion BLE -----------------------------------------------------
+    /** Connecté mais services jamais reçus (#36) : repartir de zéro. */
+    private val setupTimeout = Runnable { if (!ready) reconnect() }
+
     private fun connect() {
         val addr = RelayHub.prefs(this).getString("address", null)
         if (addr == null) { status("Aucun chien choisi"); return }
@@ -226,8 +230,11 @@ class RelayService : Service() {
             h.post {
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     status("Connexion…")
+                    h.removeCallbacks(setupTimeout)
+                    h.postDelayed(setupTimeout, 30_000)
                     if (!g.requestMtu(247)) g.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    h.removeCallbacks(setupTimeout)
                     ready = false
                     busy = false
                     queue.clear()
@@ -253,6 +260,7 @@ class RelayService : Service() {
                     g.disconnect()
                     return@post
                 }
+                h.removeCallbacks(setupTimeout)
                 ready = true
                 lastSent.clear()
                 sentArtId = 0

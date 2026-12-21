@@ -63,25 +63,46 @@ class ConnectScreen extends StatefulWidget {
   State<ConnectScreen> createState() => _ConnectScreenState();
 }
 
-class _ConnectScreenState extends State<ConnectScreen> {
+class _ConnectScreenState extends State<ConnectScreen> with WidgetsBindingObserver {
   static const _lastKey = 'last_device';
   static const _lastNameKey = 'last_device_name';
 
   final _found = <String, DiscoveredDevice>{};
   StreamSubscription<DiscoveredDevice>? _scan;
   String? _lastId;
+  String _lastName = 'Lumo';
   String _status = 'Recherche de Lumo…';
   bool _connecting = false;
   Timer? _retry;
+  bool _allowed = false;     // autorisations Bluetooth accordées
+  bool _foreground = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _start();
+  }
+
+  /// En arrière-plan, le relais garde le lien : l'appli ne cherche plus. Au
+  /// retour, elle réessaie tout de suite (#36).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _foreground = false;
+      _scan?.cancel();
+    } else if (state == AppLifecycleState.resumed && !_foreground) {
+      _foreground = true;
+      if (_allowed && !_connecting) {
+        _rescan();
+        _tryLast();
+      }
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _retry?.cancel();
     _scan?.cancel();
     super.dispose();
@@ -105,21 +126,21 @@ class _ConnectScreenState extends State<ConnectScreen> {
       setState(() => _status = 'Autorise le Bluetooth dans les réglages Android.');
       return;
     }
+    _allowed = true;
+    if (!mounted) return;
+    _lastName = prefs.getString(_lastNameKey) ?? 'Lumo';
     _rescan();
     // Le dernier chien peut être déjà relié au relais (il ne s'annonce plus) :
-    // on s'y connecte directement, sans attendre la recherche.
-    final last = _lastId;
-    if (last != null) {
-      final name = prefs.getString(_lastNameKey) ?? 'Lumo';
-      _connectTo(last, name);
-      // Tant qu'on cherche : retenter la connexion directe (le chien relié au
-      // relais, ou qui redémarre, n'apparaît pas dans la recherche).
-      _retry = Timer.periodic(const Duration(seconds: 10), (_) {
-        final id = _lastId;
-        if (mounted && !_connecting && id != null) {
-          _connectTo(id, prefs.getString(_lastNameKey) ?? 'Lumo');
-        }
-      });
+    // on s'y connecte directement, sans attendre la recherche. À retenter tant
+    // qu'on cherche, aussi pour un chien choisi pendant cette session.
+    _tryLast();
+    _retry = Timer.periodic(const Duration(seconds: 10), (_) => _tryLast());
+  }
+
+  void _tryLast() {
+    final id = _lastId;
+    if (mounted && _foreground && !_connecting && id != null) {
+      _connectTo(id, _lastName);
     }
   }
 
@@ -159,6 +180,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       await prefs.setString(_lastKey, id);
       await prefs.setString(_lastNameKey, name);
       _lastId = id;
+      _lastName = name;
       // Relais en arrière-plan : démarré d'office (désactivable dans l'appli).
       if (await RelayBridge.wanted()) {
         try {
@@ -176,7 +198,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     }
     if (!mounted) return;
     setState(() => _connecting = false);
-    _rescan();
+    if (_foreground) _rescan();
   }
 
   @override
@@ -235,7 +257,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   LumoDevice get dev => widget.device;
   String _sync = '';
   Timer? _timer;
@@ -245,30 +267,44 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     dev.connected.addListener(_onConnection);
+    // Lien perdu juste avant l'ouverture de cet écran : personne n'écoutait.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onConnection());
     _syncAll();
     // Tant que l'appli est ouverte : météo toutes les 30 min, infos toutes les 10 s.
     _timer = Timer.periodic(const Duration(seconds: 10), (t) {
       if (!dev.connected.value) return;
-      dev.refreshInfo().catchError((_) {});
+      dev.checkAlive();
       if (t.tick % 180 == 0) _syncAll();
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) dev.checkAlive();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     dev.connected.removeListener(_onConnection);
     super.dispose();
   }
 
   void _onConnection() {
-    // Seulement si cet écran est encore au premier plan : en quittant par la
-    // flèche retour, la déconnexion arrive pendant l'animation et un second
-    // pop() retirait aussi l'écran de recherche (écran noir, #35).
-    if (!dev.connected.value && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
-      Navigator.of(context).pop();
-    }
+    if (dev.connected.value || !mounted) return;
+    // isActive est faux dès qu'on quitte par la flèche retour : la déconnexion
+    // arrive alors pendant l'animation, et un second pop() retirait aussi
+    // l'écran de recherche (écran noir, #35).
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    // Fermer d'abord un dialogue ouvert par-dessus (couleur des yeux) : sinon
+    // on resterait sur cet écran avec un chien parti (#36).
+    Navigator.of(context)
+      ..popUntil((r) => r == route)
+      ..pop();
   }
 
   Future<void> _syncAll() async {
