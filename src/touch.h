@@ -54,6 +54,12 @@ class Touch {
   int16_t touchX()    const { return _last_x; }
   int16_t touchY()    const { return _last_y; }
 
+  // Waar de huidige aanraking begon (canvas-coords): een slider of ring mag
+  // alleen reageren als de vinger daar is neergezet, niet als een swipe er
+  // toevallig overheen gaat (#37).
+  int16_t downX()     const { return _down_x; }
+  int16_t downY()     const { return _down_y; }
+
   // Instelbaar: dubbel-tik venster (tweede tap binnen deze ms = DOUBLE_TAP).
   void setDoubleTapWindow(uint32_t ms) { _double_tap_window_ms = ms; }
 

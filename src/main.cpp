@@ -246,16 +246,28 @@ static void drawCenteredText(const char* text, int16_t cy, uint8_t text_size,
   gfx->print(text);
 }
 
-static void drawBatteryIcon(int16_t cx, int16_t cy, uint16_t color) {
+// Kleur op basis van niveau: rood <20%, geel <50%, groen anders.
+static uint16_t batteryColor(uint8_t percent) {
+  if (percent < 20) return 0xF800;
+  if (percent < 50) return 0xFFE0;
+  return 0x07E0;
+}
+
+// Menu-icoon: gevuld naar de echte lading (#37); leeg zolang die onbekend is.
+static void drawBatteryIcon(int16_t cx, int16_t cy) {
   const int16_t bw = 56, bh = 28;
   // Omtrek (witte rand)
   gfx->drawRoundRect(cx - bw / 2, cy - bh / 2, bw, bh, 4, 0xFFFF);
   gfx->drawRoundRect(cx - bw / 2 + 1, cy - bh / 2 + 1, bw - 2, bh - 2, 3, 0xFFFF);
   // Pluscap rechts
   gfx->fillRect(cx + bw / 2, cy - 6, 4, 12, 0xFFFF);
-  // Vulling in de accent-kleur ~75% vol
-  const int16_t fill_w = bw - 10;
-  gfx->fillRoundRect(cx - bw / 2 + 4, cy - bh / 2 + 4, fill_w, bh - 8, 2, color);
+  if (!g_power.valid) return;
+  const int16_t inner_w = bw - 8;
+  const int16_t pct     = g_power.percent > 100 ? 100 : g_power.percent;
+  int16_t fill_w = inner_w * pct / 100;
+  if (fill_w < 3) fill_w = 3;   // bijna leeg: een rood streepje blijft zichtbaar
+  gfx->fillRect(cx - bw / 2 + 4, cy - bh / 2 + 4, fill_w, bh - 8,
+                batteryColor(g_power.percent));
 }
 
 static void drawVolumeIcon(int16_t cx, int16_t cy, uint16_t color) {
@@ -345,7 +357,7 @@ static void drawWifiIcon(int16_t cx, int16_t cy, uint16_t color) {
 
 static void drawIcon(Icon icon, int16_t cx, int16_t cy, uint16_t color) {
   switch (icon) {
-    case Icon::BATTERY:     drawBatteryIcon(cx, cy, color);     break;
+    case Icon::BATTERY:     drawBatteryIcon(cx, cy);            break;
     case Icon::VOLUME:      drawVolumeIcon(cx, cy, color);      break;
     case Icon::COLOR:       drawColorIcon(cx, cy, color);       break;
     case Icon::TIME:        drawClockIcon(cx, cy, color);       break;
@@ -539,10 +551,7 @@ static void renderBattery() {
   gfx->fillRect(bx + bw, by + bh / 2 - 14, 8, 28, 0xFFFF);
 
   if (s.valid) {
-    // Kleur op basis van niveau: rood <20%, geel <50%, groen anders.
-    uint16_t fill_color = 0x07E0;
-    if (s.percent < 20) fill_color = 0xF800;
-    else if (s.percent < 50) fill_color = 0xFFE0;
+    const uint16_t fill_color = batteryColor(s.percent);
     const int16_t inner_w = bw - 16;
     const int16_t fill_w  = (int16_t)((uint32_t)inner_w * s.percent / 100);
     if (fill_w > 0) {
@@ -613,12 +622,24 @@ static void renderVolumeScreen() {
   drawCenteredText(i18n::t(i18n::T::HINT_SWIPE_BACK), 410, 2, 0x8410);
 }
 
+static bool onVolumeBar(int16_t y) {
+  return y >= VOL_BAR_Y - 40 && y <= VOL_BAR_Y + VOL_BAR_H + 40;
+}
+
+// Volume bij het neerzetten van de vinger: een swipe omhoog die op de slider
+// begint sluit het scherm en zet dit terug (#37).
+static uint8_t g_volume_at_down = 0;
+
 // Live drag op de slider: zolang de vinger binnen een genereuze horizontale
-// band rond de slider zit, updaten we het volume.
+// band rond de slider zit (en daar ook begon), updaten we het volume.
 static bool handleVolumeDrag() {
+  static uint32_t seen_down_ms = 0;
   if (!touch.isTouched()) return false;
-  const int16_t ty = touch.touchY();
-  if (ty < VOL_BAR_Y - 40 || ty > VOL_BAR_Y + VOL_BAR_H + 40) return false;
+  if (touch.touchDownMs() != seen_down_ms) {
+    seen_down_ms     = touch.touchDownMs();
+    g_volume_at_down = audio.getVolume();
+  }
+  if (!onVolumeBar(touch.downY()) || !onVolumeBar(touch.touchY())) return false;
 
   int16_t tx = touch.touchX();
   if (tx < VOL_BAR_X)              tx = VOL_BAR_X;
@@ -689,15 +710,22 @@ static void renderColorPicker() {
   drawCenteredText(i18n::t(i18n::T::HINT_TAP_CENTER_BACK), 440, 2, 0x8410);
 }
 
-// Live drag: zolang de vinger op de ring ligt, update kleur per frame.
-// True als er daadwerkelijk op de ring werd gedragd (behandeld).
+static bool onColorRing(int16_t x, int16_t y) {
+  const int32_t dx = x - COLOR_CX;
+  const int32_t dy = y - COLOR_CY;
+  const int32_t r2 = dx * dx + dy * dy;
+  return r2 >= (int32_t)RING_R_INNER * RING_R_INNER - 800 &&    // niet te dicht bij midden
+         r2 <= (int32_t)RING_R_OUTER * RING_R_OUTER + 2000;     // niet voorbij ring
+}
+
+// Live drag: zolang de vinger op de ring ligt (en daar ook begon), update
+// kleur per frame. True als er daadwerkelijk op de ring werd gedragd.
 static bool handleColorDrag() {
   if (!touch.isTouched()) return false;
+  if (!onColorRing(touch.downX(), touch.downY()) ||
+      !onColorRing(touch.touchX(), touch.touchY())) return false;
   const int16_t dx = touch.touchX() - COLOR_CX;
   const int16_t dy = touch.touchY() - COLOR_CY;
-  const int32_t r2 = (int32_t)dx * dx + (int32_t)dy * dy;
-  if (r2 < (int32_t)RING_R_INNER * RING_R_INNER - 800) return false;   // te dicht bij midden
-  if (r2 > (int32_t)RING_R_OUTER * RING_R_OUTER + 2000) return false;  // voorbij ring
 
   float angle = atan2f((float)dy, (float)dx);            // -PI..PI (0 = 3 uur)
   float hue_rad = angle + HALF_PI;                       // 0 op 12 uur
@@ -776,8 +804,8 @@ static void handleEyesInput(TouchEvent te) {
 }
 
 static void handleMenuInput(TouchEvent te) {
-  // Menu sluiten: swipe omhoog (tegenhanger van het openen, #5) of rechts.
-  if (te == TouchEvent::SWIPE_UP || te == TouchEvent::SWIPE_RIGHT) {
+  // Menu sluiten: swipe omhoog, de tegenhanger van het openen (#5, #37).
+  if (te == TouchEvent::SWIPE_UP) {
     g_mode = AppMode::EYES;
     return;
   }
@@ -795,7 +823,7 @@ static void handleMenuInput(TouchEvent te) {
 }
 
 static void handleSettingsMenuInput(TouchEvent te) {
-  if (te == TouchEvent::SWIPE_RIGHT) {
+  if (te == TouchEvent::SWIPE_UP) {
     g_mode = AppMode::MENU;
     return;
   }
@@ -979,10 +1007,16 @@ static bool handleTimeTap(const TouchPoint& p) {
 // --- Input routing --------------------------------------------------------
 
 static void handleSubscreenInput(TouchEvent te) {
-  // Swipe-rechts gaat altijd een niveau omhoog. TIME + LANGUAGE zitten onder
+  // Swipe omhoog gaat altijd een niveau terug (#37). TIME + LANGUAGE zitten onder
   // SETTINGS; andere subschermen hangen direct onder het hoofdmenu.
   // Bij TIME schrijven we de nieuwe tijd ook nog naar de RTC.
-  if (te == TouchEvent::SWIPE_RIGHT) {
+  if (te == TouchEvent::SWIPE_UP) {
+    // Draaien aan de kleurenring is geen "terug".
+    if (g_mode == AppMode::COLOR &&
+        onColorRing(touch.swipeStartX(), touch.swipeStartY())) return;
+    if (g_mode == AppMode::VOLUME && onVolumeBar(touch.swipeStartY())) {
+      audio.setVolume(g_volume_at_down);
+    }
     if (g_mode == AppMode::TIME) clock_rtc.saveSystemTimeToRtc();
     const bool under_settings = (g_mode == AppMode::TIME ||
                                  g_mode == AppMode::LANGUAGE ||
@@ -1988,7 +2022,7 @@ static void renderWifiScreen() {
 
 static void handleWifiInput(TouchEvent te) {
   const bool portal = net::status().state == net::State::PORTAL;
-  if (te == TouchEvent::SWIPE_RIGHT) {
+  if (te == TouchEvent::SWIPE_UP) {
     if (portal) net::stopPortal();
     g_mode = AppMode::SETTINGS;
     return;
@@ -2676,6 +2710,11 @@ static uint32_t menuScreenKey() {
   mix(settings.orientation());
 
   switch (g_mode) {
+    case AppMode::MENU:
+      // Batterij-icoon volgt de lading (#37).
+      mix(g_power.valid);
+      mix(g_power.percent);
+      break;
     case AppMode::BATTERY:
       // Spanning wordt met 2 decimalen getoond -> 10 mV resolutie volstaat.
       mix(g_power.valid);
