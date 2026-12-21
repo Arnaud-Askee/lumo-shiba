@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vulc/link.dart';
 import 'package:vulc/photo_store.dart';
+import 'package:vulc/screens/hunt_tab.dart';
 import 'package:vulc/screens/shell.dart';
 import 'package:vulc/ui.dart';
 import 'package:vulc/vulc_device.dart';
@@ -182,7 +183,7 @@ void main() {
       await t.pumpWidget(MaterialApp(theme: vulcTheme(), home: Shell(link: link)));
       await t.tap(find.text('Trésors'));
       await t.pump();
-      expect(find.text('? ? ?'), findsNWidgets(16));
+      expect(find.text('? ? ?'), findsNWidgets(17));
       for (final secret in ['Câlin', 'Fromage', 'Stick', 'Pipi']) {
         expect(find.textContaining(secret), findsNothing);
       }
@@ -193,11 +194,21 @@ void main() {
       await t.pump();
       await t.pump(const Duration(seconds: 1));
       expect(find.text('Câlin'), findsOneWidget);
-      expect(find.text('? ? ?'), findsNWidgets(15));
+      expect(find.text('? ? ?'), findsNWidgets(16));
       expect(find.textContaining('Nouveau trésor : Câlin'), findsOneWidget);
       await t.tap(find.text('? ? ?').first);
       await t.pump();
       expect(find.textContaining('Pas encore trouvé'), findsOneWidget);
+      expect(find.byType(TreasureCard), findsNothing);
+      await t.tap(find.text('Câlin'));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byType(TreasureCard), findsOneWidget);
+      expect(find.text('Une avalanche de cœurs.'), findsOneWidget);
+      await t.tap(find.text('Fermer'));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byType(TreasureCard), findsNothing);
       await t.pumpWidget(const SizedBox());
     });
   });

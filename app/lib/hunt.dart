@@ -14,10 +14,13 @@ class Treasure {
   final Family family;
   final String label, description, icon;
   final Color? color;       // couleur une fois trouvé, sinon brun
+
+  /// Animation de Vulc montrée dans la vignette (tools/clips).
+  String get clip => 'assets/clips/$id.webp';
 }
 
 /// Nombre de trésors qui débloque chaque souvenir (Hunt.STEPS côté natif).
-const kSteps = [10, 20, 31];
+const kSteps = [10, 20, 32];
 
 const kFamilyIntro = {
   Family.words: 'Appelle Vulc par son nom, attends qu’il te regarde, puis dis un mot. '
@@ -44,6 +47,7 @@ const kTreasures = [
   Treasure(13, Family.words, 'Café', 'une tasse, et il est bien réveillé.', 'coffee'),
   Treasure(14, Family.words, 'Danse', 'il danse sous les projecteurs.', 'music'),
   Treasure(15, Family.words, 'Croquette', 'il vide sa gamelle.', 'bowl'),
+  Treasure(16, Family.words, 'Renard', 'il va chercher sa peluche préférée.', 'fox'),
   Treasure(20, Family.gestures, 'Caresse', 'continue, et ses yeux deviennent des cœurs.', 'hand'),
   Treasure(21, Family.gestures, 'Décollage', 'soulève-le, il est tout surpris.', 'lift'),
   Treasure(22, Family.gestures, 'Bravo', 'appelle-le, tape dans tes mains : il aboie.', 'clap'),

@@ -32,6 +32,7 @@ void drawSleep(Arduino_GFX* g, uint32_t t);
 void drawCoffee(Arduino_GFX* g, uint32_t t);
 void drawDance(Arduino_GFX* g, uint32_t t);
 void drawKibble(Arduino_GFX* g, uint32_t t);
+void drawFox(Arduino_GFX* g, uint32_t t);                 // #49: haalt zijn knuffel
 void drawDizzy(Arduino_GFX* g, uint32_t t);
 void drawPeek(Arduino_GFX* g, uint32_t t, bool hidden);   // hidden: hand nog op het scherm
 void drawSneeze(Arduino_GFX* g, uint32_t t);              // bovenop de ogen

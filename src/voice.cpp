@@ -159,12 +159,29 @@ const sr_cmd_t COMMANDS[] = {
   {(int)Command::KIBBLE, "=KeKfT"},
   {(int)Command::KIBBLE, "=KWbKfT"},
   {(int)Command::KIBBLE, "=KRbKaT"},
+  // "renard" /ʁənaʁ/ (#49): Franse r's, vooraan ook als h/g/w gehoord. Altijd met
+  // "na" erin, anders lijkt het op "heure". c = sjwa, k = er, n = aa.
+  {(int)Command::FOX, "renard"},
+  {(int)Command::FOX, "ruh nar"},
+  {(int)Command::FOX, "the nar"},
+  {(int)Command::FOX, "=RcNnR"},
+  {(int)Command::FOX, "=RbNnR"},
+  {(int)Command::FOX, "=RfNnR"},
+  {(int)Command::FOX, "=RkNnR"},
+  {(int)Command::FOX, "=WcNnR"},
+  {(int)Command::FOX, "=hcNnR"},
+  {(int)Command::FOX, "=GcNnR"},
+  {(int)Command::FOX, "=kNnR"},
+  {(int)Command::FOX, "=RcNn"},
+  {(int)Command::FOX, "=GRcNnR"},
+  {(int)Command::FOX, "=RcNeR"},
+  {(int)Command::FOX, "=RcNaR"},
 };
 
 const char* command_name(int id) {
   static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM", "PIPI", "SIT", "CHEESE",
-                                  "KISS", "SLEEP", "COFFEE", "DANCE", "KIBBLE"};
-  return (id >= 0 && id < 16) ? N[id] : "?";
+                                  "KISS", "SLEEP", "COFFEE", "DANCE", "KIBBLE", "FOX"};
+  return (id >= 0 && id < 17) ? N[id] : "?";
 }
 
 volatile int8_t g_pending = (int8_t)Command::NONE;
@@ -233,7 +250,7 @@ void initTask(void*) {
   heap_caps_malloc_extmem_enable(64);   // zoals in setup()
   if (err == ESP_OK) {
     g_running = true;
-    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis, fromage, bisou, dodo, cafe, danse, croquette)");
+    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis, fromage, bisou, dodo, cafe, danse, croquette, renard)");
   } else {
     g_start_err = (int)err;
     Serial.printf("[voice] ESP-SR start faalde (%d) -- alleen klap-detectie. "

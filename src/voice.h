@@ -27,6 +27,7 @@ enum class Command : int8_t {
   COFFEE  = 13, // "cafe"    -> drinkt koffie, klaarwakker (#48)
   DANCE   = 14, // "danse"   -> danst (#48)
   KIBBLE  = 15, // "croquette" -> eet zijn bak leeg (#48)
+  FOX     = 16, // "renard"  -> haalt zijn knuffelvos (#49)
 };
 
 // Start op de achtergrond zodra de audio-codecs klaar zijn. Mislukt ESP-SR

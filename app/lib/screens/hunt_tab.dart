@@ -14,7 +14,7 @@ class HuntTab extends StatefulWidget {
 
 class _HuntTabState extends State<HuntTab> {
   Family _family = Family.words;
-  int? _picked;                 // trésor touché, null = texte de la famille
+  bool _secret = false;         // un trésor pas encore trouvé a été touché
   HuntState get hunt => widget.link.hunt;
 
   static const _names = {
@@ -23,12 +23,13 @@ class _HuntTabState extends State<HuntTab> {
     Family.moments: 'Moments',
   };
 
-  String get _message {
-    final id = _picked;
-    if (id == null) return kFamilyIntro[_family]!;
-    if (!hunt.found.contains(id)) return 'Pas encore trouvé. L’icône est ton indice.';
-    final t = kTreasures.firstWhere((t) => t.id == id);
-    return '${t.label} : ${t.description}';
+  String get _message =>
+      _secret ? 'Pas encore trouvé. L’icône est ton indice.' : kFamilyIntro[_family]!;
+
+  void _open(Treasure t) {
+    final found = hunt.found.contains(t.id);
+    setState(() => _secret = !found);
+    if (found) showDialog<void>(context: context, builder: (_) => TreasureCard(t));
   }
 
   @override
@@ -72,7 +73,7 @@ class _HuntTabState extends State<HuntTab> {
       child: InkWell(
         onTap: () => setState(() {
           _family = f;
-          _picked = null;
+          _secret = false;
         }),
         child: Container(
           height: 44,
@@ -95,7 +96,7 @@ class _HuntTabState extends State<HuntTab> {
       borderRadius: BorderRadius.circular(20),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => setState(() => _picked = t.id),
+        onTap: () => _open(t),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Column(mainAxisAlignment: MainAxisAlignment.center, spacing: 2, children: [
@@ -144,4 +145,42 @@ class _HuntTabState extends State<HuntTab> {
       ]),
     );
   }
+}
+
+/// Vignette d'un trésor trouvé : Vulc le rejoue sur le téléphone (#50).
+class TreasureCard extends StatelessWidget {
+  const TreasureCard(this.treasure, {super.key});
+  final Treasure treasure;
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+        backgroundColor: kIvory,
+        surfaceTintColor: kIvory,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 18),
+          child: Column(mainAxisSize: MainAxisSize.min, spacing: 12, children: [
+            // Même écran rond que Vulc, avec son bord brun.
+            Container(
+              width: 236,
+              height: 236,
+              padding: const EdgeInsets.all(8),
+              decoration: const BoxDecoration(color: kBrown, shape: BoxShape.circle),
+              child: ClipOval(
+                child: ColoredBox(
+                  color: Colors.black,
+                  child: Image.asset(treasure.clip,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.medium,
+                      semanticLabel: 'Vulc : ${treasure.label}'),
+                ),
+              ),
+            ),
+            H2(treasure.label),
+            Text('${treasure.description[0].toUpperCase()}${treasure.description.substring(1)}',
+                textAlign: TextAlign.center),
+            BigButton('Fermer', primary: false, onTap: () => Navigator.pop(context)),
+          ]),
+        ),
+      );
 }

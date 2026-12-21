@@ -3,7 +3,7 @@
 #include <Arduino.h>
 #include <math.h>
 
-// Animaties van #48: bisou, dodo, café, danse, croquette, toupie, cache-cache.
+// Animaties van #48: bisou, dodo, café, danse, croquette, toupie, cache-cache, renard.
 // Zelfde shiba-kop als "assis", hier als losse functie met schaal.
 namespace scenes {
 namespace {
@@ -515,6 +515,231 @@ void drawPeek(Arduino_GFX* g, uint32_t t, bool hidden) {
     g->setTextColor(rgb(0xC0392B));
     g->setCursor(233 - 7 * 15, 60);
     g->print("Coucou!");
+  }
+}
+
+// --- Renard (#49) -------------------------------------------------------------------
+namespace {
+
+constexpr uint16_t FOX   = rgb(0xFFA62E);
+constexpr uint16_t FOX_D = rgb(0xE58A16);
+constexpr uint16_t FOX_W = rgb(0xFFF8EE);
+
+// Zijn knuffel: lang en slap, vastgehouden in het midden (x, y). ang = hoe
+// scheef hij hangt, droop = hoe ver de uiteinden doorhangen.
+void plush(Arduino_GFX* g, float x, float y, float s, float ang, float droop) {
+  const float ca = cosf(ang), sa = sinf(ang);
+  auto P = [&](float u, float v, float& px, float& py) {   // u langs het lijf
+    px = x + (u * ca - v * sa) * s;
+    py = y + (u * sa + v * ca + droop * u * u / 9000.0f) * s;
+  };
+  auto dot = [&](float u, float v, float r, uint16_t c) {
+    float px, py;
+    P(u, v, px, py);
+    g->fillCircle(px, py, r * s, c);
+  };
+  auto tri = [&](float u0, float v0, float u1, float v1, float u2, float v2, uint16_t c) {
+    float a, b, d, e, f, h;
+    P(u0, v0, a, b);
+    P(u1, v1, d, e);
+    P(u2, v2, f, h);
+    g->fillTriangle(a, b, d, e, f, h, c);
+  };
+  // Staart met witte punt, slappe pootjes, bobbelig lijf.
+  dot(138, -2, 12, FOX_W);
+  dot(126, 0, 15, FOX_W);
+  dot(110, 0, 16, FOX);
+  dot(95, -1, 15, FOX);
+  for (int i = 0; i < 2; i++) {
+    const float u = i ? 66 : -52;
+    dot(u, 20, 9, FOX_D);
+    dot(u + 2, 31, 8, FOX_D);
+    dot(u + 3, 38, 7, FOX_W);
+  }
+  for (int i = 0; i < 15; i++) dot(80 - i * 11, 8, 16, FOX_W);
+  for (int i = 0; i < 15; i++) dot(80 - i * 11, -4, i % 4 < 2 ? 18 : 16, FOX);
+  // Plooien in de stof en een rood labeltje.
+  for (int i = 0; i < 3; i++) {
+    const float u = i == 0 ? 62 : (i == 1 ? 34 : -50);
+    float x0, y0, x1, y1;
+    P(u, -17, x0, y0);
+    P(u - 5, 2, x1, y1);
+    limb(g, x0, y0, x1, y1, 2 * s, FOX_D);
+  }
+  tri(44, -14, 60, -14, 44, -2, rgb(0xC8202F));
+  tri(60, -14, 60, -2, 44, -2, rgb(0xC8202F));
+  // Kop: oren, witte snuit, zwarte neus, groot oog.
+  tri(-78, -14, -70, -46, -94, -24, FOX);
+  tri(-80, -18, -74, -38, -90, -23, FOX_W);
+  tri(-104, -16, -106, -46, -120, -14, FOX);
+  tri(-107, -19, -108, -38, -116, -17, FOX_W);
+  dot(-98, 0, 27, FOX);
+  dot(-114, 12, 17, FOX_W);
+  dot(-128, 16, 12, FOX_W);
+  dot(-138, 14, 7, DARK);
+  dot(-106, -6, 8, FOX_W);
+  dot(-107, -5, 6, DARK);
+  dot(-109, -8, 2, FOX_W);
+}
+
+// Shiba van opzij, dravend. (x, y) = grond onder zijn lijf, dir 1 = naar rechts.
+void trot(Arduino_GFX* g, float x, float y, float s, int dir, float phase, bool with_fox) {
+  const float bob = fabsf(sinf(phase)) * 6;
+  auto X = [&](float v) { return x + dir * v * s; };
+  auto Y = [&](float v) { return y + (v - bob) * s; };
+  auto leg = [&](float hip, float ph, uint16_t c) {
+    const float sw = sinf(ph), up = cosf(ph) > 0 ? cosf(ph) * 9 : 0;
+    const float fx = hip + sw * 24, fy = -9 - up;
+    limb(g, X(hip), Y(-58), X(fx), y + fy * s, 12 * s, c);
+    g->fillEllipse(X(fx + 4), y + fy * s, 15 * s, 9 * s, CREAM);
+  };
+  auto C = [&](float u, float v, float rx, float ry, uint16_t c) {
+    g->fillEllipse(X(u), Y(v), rx * s, ry * s, c);
+  };
+  leg(-46, phase + 2.6f, RED_D);
+  leg(42, phase + 5.6f, RED_D);
+  // Krulstaart.
+  C(-66, -122, 27, 27, RED);
+  C(-62, -120, 13, 13, CREAM);
+  limb(g, X(-42), Y(-82), X(38), Y(-84), 35 * s, RED);
+  limb(g, X(-30), Y(-60), X(48), Y(-62), 15 * s, CREAM);
+  leg(-52, phase, RED);
+  leg(48, phase + 3.1f, RED);
+  // Nek, borst en kop.
+  limb(g, X(46), Y(-92), X(68), Y(-132), 28 * s, RED);
+  C(62, -88, 20, 26, CREAM);
+  const float hx = 78, hy = -152;
+  g->fillTriangle(X(hx - 34), Y(hy - 18), X(hx - 26), Y(hy - 74), X(hx + 2), Y(hy - 36), RED);
+  g->fillTriangle(X(hx - 25), Y(hy - 32), X(hx - 22), Y(hy - 60), X(hx - 7), Y(hy - 38), EAR);
+  g->fillTriangle(X(hx + 2), Y(hy - 34), X(hx + 16), Y(hy - 70), X(hx + 28), Y(hy - 24), RED_D);
+  C(hx, hy, 42, 40, RED);
+  C(hx + 18, hy + 18, 26, 19, CREAM);
+  if (with_fox) plush(g, X(hx + 40), Y(hy + 26), 0.62f * s, -0.35f * dir + sinf(phase) * 0.1f, 22);
+  C(hx + 40, hy + 11, 24, 13, CREAM);
+  C(hx + 60, hy + 4, 9, 8, DARK);
+  C(hx + 16, hy - 8, 7, 9, DARK);
+  C(hx + 18, hy - 11, 2.5f, 3, WHITE);
+  C(hx + 14, hy - 24, 8, 4, CREAM);
+}
+
+void ball(Arduino_GFX* g, float x, float y) {
+  g->fillCircle(x, y, 15, rgb(0xE5484D));
+  g->fillCircle(x - 5, y - 5, 4, rgb(0xFFB3B5));
+}
+
+void sock(Arduino_GFX* g, float x, float y) {
+  limb(g, x, y - 18, x, y + 6, 9, rgb(0x4C8DD6));
+  limb(g, x, y + 8, x + 16, y + 12, 9, rgb(0x4C8DD6));
+  g->fillRect(x - 9, y - 26, 19, 9, WHITE);
+}
+
+void smallBone(Arduino_GFX* g, float x, float y, float a) {
+  const float dx = cosf(a) * 17, dy = sinf(a) * 17, nx = -sinf(a) * 6, ny = cosf(a) * 6;
+  limb(g, x - dx, y - dy, x + dx, y + dy, 5, WHITE);
+  for (int s = -1; s <= 1; s += 2) {
+    g->fillCircle(x + s * dx + nx, y + s * dy + ny, 7, WHITE);
+    g->fillCircle(x + s * dx - nx, y + s * dy - ny, 7, WHITE);
+  }
+}
+
+}  // namespace
+
+void drawFox(Arduino_GFX* g, uint32_t t) {
+  constexpr float   GO = 1000, OUT = 2500, BACK = 4300, HOME = 5900;
+  constexpr int16_t DOOR_L = 286, DOOR_R = 398, FLOOR = 332;
+  constexpr uint16_t WALL = rgb(0xA9CBB7), TRIM = rgb(0xF6EFE2), WOOD = rgb(0xD9A66C);
+  // Kamer met een open deur naar de donkere gang.
+  g->fillScreen(WALL);
+  g->fillRect(0, FLOOR, 466, 466 - FLOOR, WOOD);
+  for (int16_t y = FLOOR + 32; y < 466; y += 34) g->fillRect(0, y, 466, 2, rgb(0xC48F55));
+  g->fillRect(DOOR_L, 96, DOOR_R - DOOR_L, FLOOR - 96, rgb(0x4B3A52));
+  g->fillRect(0, FLOOR - 12, DOOR_L, 12, TRIM);
+  g->fillRoundRect(84, 104, 104, 82, 6, TRIM);   // schilderij met een poot
+  g->fillRect(93, 113, 86, 64, rgb(0xF7C9A0));
+  g->fillEllipse(136, 156, 15, 12, RED_D);
+  for (int i = 0; i < 4; i++) g->fillCircle(115 + i * 14, i == 0 || i == 3 ? 140 : 131, 6, RED_D);
+
+  // De muur rechts van de deur valt over hem heen: zo verdwijnt hij erachter.
+  auto wall = [&]() {
+    g->fillRect(DOOR_R, 0, 466 - DOOR_R, FLOOR, WALL);
+    g->fillRect(DOOR_R, FLOOR - 12, 466 - DOOR_R, 12, TRIM);
+    g->fillRect(DOOR_R, FLOOR, 466 - DOOR_R, 18, WOOD);
+    g->fillRect(DOOR_R, 86, 10, FLOOR - 86, TRIM);
+  };
+  g->fillRect(DOOR_L - 10, 86, 10, FLOOR - 86, TRIM);
+  g->fillRect(DOOR_L - 10, 86, DOOR_R - DOOR_L + 20, 10, TRIM);
+
+  if (t >= GO && t < HOME) {
+    const bool  back = t >= BACK;
+    const float u = back ? 1.0f - ease(t, BACK, HOME) : ease(t, GO, OUT);   // 0 = midden, 1 = weg
+    const bool  in_hall = u > 0.42f;
+    if (!in_hall) wall();
+    // Eerst naar de drempel, dan de gang in.
+    const float y = 412 - 78 * clamp01(u / 0.42f), s = 1.05f - 0.33f * clamp01(u / 0.42f);
+    if (u < 1) trot(g, 175 + u * 330, y, s, back ? -1 : 1, t / 75.0f, back);
+    if (in_hall) wall();
+    // Hij zoekt: speelgoed vliegt de gang uit.
+    if (!back && t > OUT - 100) {
+      for (int i = 0; i < 4; i++) {
+        const float v = ((float)t - (OUT - 100) - i * 400) / 750.0f;
+        if (v < 0 || v > 1) continue;
+        const float px = 350 - v * (150 + i * 45), py = 270 + v * 130 - sinf(v * (float)M_PI) * 130;
+        if (i % 3 == 0)      ball(g, px, py);
+        else if (i % 3 == 1) smallBone(g, px, py, v * 9);
+        else                 sock(g, px, py);
+      }
+    }
+    return;
+  }
+  wall();
+
+  // Van voren: eerst krijgt hij het idee, op het eind laat hij trots zijn renard zien.
+  const bool  proud = t >= HOME;
+  const float e     = proud ? (float)(t - HOME) : 0;
+  const float grow  = proud ? ease(e, 0, 450) : 0;
+  const float wag   = sinf(t / 75.0f) * (proud ? 20 : 9);
+  const float hop   = proud ? 0 : fabsf(sinf(t / 160.0f)) * 12 * ease(t, 350, 500);
+  const float s     = proud ? 0.8f + 0.55f * grow : 0.95f;
+  const float cx    = proud ? 175 + 58 * grow : 175, cy = (proud ? 250 - 44 * grow : 236) - hop;
+  g->fillCircle(cx + (92 + wag) * s, cy + 116 * s, 27 * s, RED);
+  g->fillCircle(cx + (92 + wag) * s, cy + 116 * s, 12 * s, CREAM);
+  g->fillEllipse(cx, cy + 128 * s, 78 * s, 82 * s, RED);
+  g->fillEllipse(cx, cy + 126 * s, 46 * s, 66 * s, CREAM);
+  g->fillEllipse(cx - 38 * s, cy + 206 * s, 30 * s, 14 * s, CREAM);
+  g->fillEllipse(cx + 38 * s, cy + 206 * s, 30 * s, 14 * s, CREAM);
+  Head h;
+  h.x = cx;
+  h.y = cy;
+  h.s = s;
+  if (!proud) {
+    h.eyes = t < 350 ? OPEN : WIDE;
+    h.look = 6 * ease(t, 550, 750);        // kijkt naar de deur
+    h.mouth = t < 350 ? SMILE : AGAPE;
+    h.open  = 0.4f;
+    head(g, h);
+    if (t > 350) {
+      g->fillRoundRect(cx - 6, cy - 156, 13, 34, 6, rgb(0xC0392B));
+      g->fillCircle(cx, cy - 110, 7, rgb(0xC0392B));
+    }
+    return;
+  }
+  h.eyes  = HAPPY;
+  h.blush = true;
+  h.x    += sinf(t / 130.0f) * 5;          // schudt ermee
+  head(g, h);
+  const float swing = sinf(t / 130.0f - 0.8f);
+  plush(g, h.x + 8 * s, cy + 54 * s, 0.88f * s, -0.24f + swing * 0.08f, 16 + swing * 5);
+  // Bovenlip en neus over de knuffel: hij zit echt in zijn bek.
+  g->fillEllipse(h.x - 20 * s, cy + 32 * s, 25 * s, 16 * s, CREAM);
+  g->fillEllipse(h.x + 20 * s, cy + 32 * s, 25 * s, 16 * s, CREAM);
+  g->fillEllipse(h.x, cy + 23 * s, 13 * s, 9 * s, DARK);
+  curve(g, h.x - 32 * s, cy + 44 * s, h.x - 16 * s, cy + 56 * s, h.x, cy + 39 * s, 3 * s, DARK);
+  curve(g, h.x, cy + 39 * s, h.x + 16 * s, cy + 56 * s, h.x + 32 * s, cy + 44 * s, 3 * s, DARK);
+  if (e < 500) return;
+  for (int i = 0; i < 4; i++) {            // hartjes van trots
+    const float u = fmodf((e - 500) / 1500.0f + i / 4.0f, 1.0f);
+    if ((e - 500) / 1500.0f + i / 4.0f < 1.0f && i) continue;
+    heart(g, (i % 2 ? 396 : 70) + sinf(u * 8 + i) * 10, 250 - u * 170, 13 - u * 5, rgb(0xF0436A));
   }
 }
 

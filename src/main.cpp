@@ -2239,8 +2239,8 @@ static void startOrbit(uint32_t now, bool cheese) {
 }
 
 // --- Scenes van #48 -------------------------------------------------------------
-enum class Scene : uint8_t { KISS, SLEEP, COFFEE, DANCE, KIBBLE, DIZZY, PEEK, COUNT };
-static constexpr uint32_t SCENE_MS[] = {4500, 7000, 6000, 7200, 7400, 4800, 2800};
+enum class Scene : uint8_t { KISS, SLEEP, COFFEE, DANCE, KIBBLE, DIZZY, PEEK, FOX, COUNT };
+static constexpr uint32_t SCENE_MS[] = {4500, 7000, 6000, 7200, 7400, 4800, 2800, 9000};
 static Scene    g_scene          = Scene::KISS;
 static uint32_t g_scene_start_ms = 0;
 static bool     g_peek_hidden    = false;   // hand ligt nog op het scherm
@@ -2264,6 +2264,7 @@ static void drawScene(uint32_t t) {
     case Scene::KIBBLE: scenes::drawKibble(gfx, t); break;
     case Scene::DIZZY:  scenes::drawDizzy(gfx, t);  break;
     case Scene::PEEK:   scenes::drawPeek(gfx, t, g_peek_hidden); break;
+    case Scene::FOX:    scenes::drawFox(gfx, t);    break;
     default: break;
   }
 }
@@ -2585,20 +2586,28 @@ static void tickPowerKey(uint32_t now) {
   }
 }
 
+static int8_t g_say = -1;   // serial "say N": alsof het woord herkend is
+
 static void tickVoice() {
   const uint32_t now = millis();
   if (g_listen_until_ms && (int32_t)(now - g_listen_until_ms) >= 0) {
     g_listen_until_ms = 0;
     Serial.println("[voice] luisteren voorbij");
   }
-  const voice::Command c = voice::take();
+  voice::Command c = voice::take();
+  const bool faked = g_say >= 0;   // serial "say": telt niet als schat
+  if (faked) {
+    c     = (voice::Command)g_say;
+    g_say = -1;
+    if (c != voice::Command::VULK) g_listen_until_ms = now + 1000;
+  }
   if (c == voice::Command::NONE) return;
 
   if (c == voice::Command::VULK) {
     screenOn();   // scherm uit (#22): "Vulk" maakt hem weer wakker
     // Zijn naam: blaf, strak aankijken, en VOICE_LISTEN_MS luisteren (#24).
     Serial.println(">>> VULK (naam) -- luistert");
-    treasure((uint8_t)c);
+    if (!faked) treasure((uint8_t)c);
     noteInteraction();
     g_mode = AppMode::EYES;
     triggerEmotion(Emotion::NEUTRAL, VULK_STARE_MS, 1.0f);
@@ -2617,7 +2626,7 @@ static void tickVoice() {
     return;
   }
   g_listen_until_ms = 0;   // een commando per "Vulk"
-  treasure((uint8_t)c);
+  if (!faked) treasure((uint8_t)c);
   g_stare_until_ms  = 0;
   eyes.setAutoBlink(true);
   noteInteraction();
@@ -2672,6 +2681,7 @@ static void tickVoice() {
     case voice::Command::COFFEE: startScene(Scene::COFFEE); break;
     case voice::Command::DANCE:  startScene(Scene::DANCE);  break;
     case voice::Command::KIBBLE: startScene(Scene::KIBBLE); break;
+    case voice::Command::FOX:    startScene(Scene::FOX);    break;
     default:
       break;
   }
@@ -3042,6 +3052,52 @@ static void tickScreenSaver(uint32_t now) {
   }
 }
 
+// Serial "film ms" (#50): stuurt het scherm op halve grootte mee, om de
+// voorbeelden voor de app op te nemen. Per beeld: "\nFILM", tijd (4 bytes),
+// lengte (4 bytes), dan RLE: aantal (1 byte) + kleur (2 bytes).
+static uint32_t g_film_start_ms = 0, g_film_until_ms = 0;
+
+static void tickFilm(uint32_t now) {
+  static uint32_t last = 0;
+  static uint8_t* buf  = nullptr;
+  if (!g_film_until_ms || now - last < 80) return;
+  last = now;
+  if ((int32_t)(now - g_film_until_ms) >= 0) {
+    g_film_until_ms = 0;
+    Serial.print("\nFILMEND\n");
+    heap_caps_free(buf);
+    buf = nullptr;
+    return;
+  }
+  constexpr int HALF = LCD_WIDTH / 2;
+  if (!buf) buf = (uint8_t*)heap_caps_malloc(HALF * HALF * 3, MALLOC_CAP_SPIRAM);
+  if (!buf) return;
+  const uint16_t* fb = gfx->getFramebuffer();
+  uint32_t n = 0;
+  uint16_t run_c = 0;
+  uint8_t  run_n = 0;
+  auto put = [&]() {
+    if (!run_n) return;
+    buf[n++] = run_n;
+    buf[n++] = run_c & 0xFF;
+    buf[n++] = run_c >> 8;
+  };
+  for (int y = 0; y < HALF; y++) {
+    for (int x = 0; x < HALF; x++) {
+      const uint16_t c = fb[(y * 2) * LCD_WIDTH + x * 2];
+      if (run_n && c == run_c && run_n < 255) { run_n++; continue; }
+      put();
+      run_c = c;
+      run_n = 1;
+    }
+  }
+  put();
+  const uint32_t head[2] = {now - g_film_start_ms, n};
+  Serial.print("\nFILM");
+  Serial.write((const uint8_t*)head, 8);
+  for (uint32_t i = 0; i < n;) i += Serial.write(buf + i, min((uint32_t)4096, n - i));
+}
+
 // Seriële console (115200 baud), regel per commando:
 //   pupil on   -> shiba-ogen (iris-gradient + pupil + glimlicht)
 //   pupil off  -> originele Lumo-capsules
@@ -3104,6 +3160,14 @@ static void tickSerialCommands() {
       const int s = atoi(line + 6);
       if (s >= 0 && s < (int)Scene::COUNT) startScene((Scene)s);
       noteInteraction();
+    } else if (strncmp(line, "say ", 4) == 0) {
+      g_say = (int8_t)atoi(line + 4);
+    } else if (strncmp(line, "emo ", 4) == 0) {
+      g_mode = AppMode::EYES;
+      triggerEmotion((Emotion)constrain(atoi(line + 4), 0, 6), 3000, 0.3f);
+    } else if (strncmp(line, "film ", 5) == 0) {
+      g_film_start_ms = millis();
+      g_film_until_ms = g_film_start_ms + constrain(atoi(line + 5), 100, 20000);
     } else if (strcmp(line, "boop") == 0) {
       g_mode = AppMode::EYES;
       startSneeze(millis());
@@ -3568,6 +3632,8 @@ void loop() {
       s_menu_drawn    = true;
     }
   }
+
+  tickFilm(millis());
 
   // Frame-cap op ~50 fps: wacht alleen het restant van 20 ms sinds het begin
   // van deze frame. (Vroeger werd vanaf het einde van de vorige frame gemeten,

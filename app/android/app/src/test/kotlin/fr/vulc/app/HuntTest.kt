@@ -10,12 +10,12 @@ class HuntTest {
     private fun rec(s: Hunt.State, id: Int, min: Int = 12 * 60, day: String = "2026-12-21", w: Int = 0) =
         Hunt.record(s, id, min, day, w)
 
-    @Test fun trenteEtUnTresors() = assertEquals(31, Hunt.IDS.size)
+    @Test fun trenteDeuxTresors() = assertEquals(32, Hunt.IDS.size)
 
     @Test fun motSimple() = assertEquals(setOf(5), rec(Hunt.State(), 5).found)
 
     @Test fun inconnuIgnore() {
-        assertEquals(Hunt.State(), rec(Hunt.State(), 16))
+        assertEquals(Hunt.State(), rec(Hunt.State(), 17))
         assertEquals(Hunt.State(), rec(Hunt.State(), Hunt.RAIN))
     }
 
@@ -53,7 +53,7 @@ class HuntTest {
     @Test fun paliers() {
         assertEquals(0, Hunt.State(Hunt.IDS.take(9).toSet()).mask)
         assertEquals(1, Hunt.State(Hunt.IDS.take(10).toSet()).mask)
-        assertEquals(3, Hunt.State(Hunt.IDS.take(30).toSet()).mask)
+        assertEquals(3, Hunt.State(Hunt.IDS.take(31).toSet()).mask)
         assertEquals(7, Hunt.State(Hunt.IDS).mask)
     }
 }
