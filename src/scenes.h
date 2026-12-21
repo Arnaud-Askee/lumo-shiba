@@ -26,4 +26,14 @@ constexpr int16_t  TREE_H        = 112;
 constexpr uint32_t TREE_BLINK_MS = 600;
 void drawTree(Arduino_GFX* g, int16_t cx, int16_t top, uint32_t t);
 
+// #48 (scenes2.cpp). Duur beheert main.cpp.
+void drawKiss(Arduino_GFX* g, uint32_t t);
+void drawSleep(Arduino_GFX* g, uint32_t t);
+void drawCoffee(Arduino_GFX* g, uint32_t t);
+void drawDance(Arduino_GFX* g, uint32_t t);
+void drawKibble(Arduino_GFX* g, uint32_t t);
+void drawDizzy(Arduino_GFX* g, uint32_t t);
+void drawPeek(Arduino_GFX* g, uint32_t t, bool hidden);   // hidden: hand nog op het scherm
+void drawSneeze(Arduino_GFX* g, uint32_t t);              // bovenop de ogen
+
 }  // namespace scenes

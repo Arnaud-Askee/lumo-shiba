@@ -16,6 +16,10 @@ class Audio {
   // blijft gewoon draaien terwijl het geluidje wordt afgespeeld.
   void playScream();
 
+  // Dansmuziekje (#48), ~7 s, op de maat van scenes::drawDance().
+  void playDance();
+  void stopDance();   // niets als er geen muziek speelt
+
   bool ready() const { return _ready; }
 
   // Volumebesturing: 0..100 (ES8311 DAC volume). Live verstelbaar.

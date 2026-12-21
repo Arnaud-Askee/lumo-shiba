@@ -7,6 +7,7 @@
 enum class MotionEvent : uint8_t {
   NONE,
   PICKED_UP,
+  SPUN,        // op tafel rondgedraaid (#48)
 };
 
 struct MotionSample {
@@ -32,6 +33,8 @@ class Imu {
   void        consumeEvent()    { _pending_event = MotionEvent::NONE; }
 
   const MotionSample& lastSample() const { return _last_sample; }
+  // Gedraaide hoek rond de verticale as, tijdens een draai (graden).
+  float spinDegrees() const { return _spin_deg; }
   float averageMagnitude() const { return _magnitude_ema; }
 
   // Gevoeligheid: delta t.o.v. gemiddelde magnitude die PICKED_UP triggert.
@@ -47,6 +50,9 @@ class Imu {
   // Tijdstempels i.p.v. deadlines: `now - last >= interval` is rollover-safe.
   uint32_t _last_sample_ms       = 0;
   uint32_t _last_event_ms        = 0;
+  float    _spin_deg             = 0.0f;
+  uint32_t _spin_ms              = 0;       // laatste sample dat hij draaide
+  bool     _gyro                 = false;
   bool     _has_baseline         = false;
   bool     _ready                = false;
 };

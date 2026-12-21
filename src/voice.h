@@ -22,6 +22,11 @@ enum class Command : int8_t {
   PIPI    = 8, // "pipi"    -> shiba voor de bezette wc (#42)
   SIT     = 9, // "assis"   -> zit en wacht op snoepjes (#43)
   CHEESE  = 10, // "fromage" -> stukken kaas draaien rond zijn kop (#46)
+  KISS    = 11, // "bisou"   -> kus op het scherm (#48)
+  SLEEP   = 12, // "dodo"    -> gaapt en valt in slaap (#48)
+  COFFEE  = 13, // "cafe"    -> drinkt koffie, klaarwakker (#48)
+  DANCE   = 14, // "danse"   -> danst (#48)
+  KIBBLE  = 15, // "croquette" -> eet zijn bak leeg (#48)
 };
 
 // Start op de achtergrond zodra de audio-codecs klaar zijn. Mislukt ESP-SR

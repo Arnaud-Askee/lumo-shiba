@@ -109,6 +109,7 @@ void EyeEngine::tick(uint32_t now_ms) {
   alpha = clampf(alpha, 0.0f, 1.0f);
 
   lerpCurrentToward(_target, alpha);
+  _cross = lerpf(_cross, _cross_target, clampf(0.25f * (dt_ms / 16.67f), 0.0f, 1.0f));
 
   // Pixel-shift: heel traag (~ seconden) naar de nieuwe rustpositie glijden,
   // zodat de verschuiving tegen inbranden niet opvalt.
@@ -367,7 +368,7 @@ void EyeEngine::render() {
   const int16_t cx   = _gfx->width()  / 2 + shake_dx + look_dx + base_dx;
   const int16_t cy   = _gfx->height() / 2 + EYE_BASE_Y_OFFSET
                        + _current.vertical_off + shake_dy + look_dy + base_dy;
-  const int16_t half = _current.eye_spacing / 2;
+  const int16_t half = _current.eye_spacing / 2 - (int16_t)lroundf(_cross * 8.0f);
 
   // Partiele clear: alleen de unie van de vorige en huidige bounding box
   // wissen; de rest van de canvas is al achtergrond. Scheelt de fillScreen
@@ -400,6 +401,11 @@ void EyeEngine::render() {
   _prev_x0 = x0; _prev_y0 = y0; _prev_x1 = x1; _prev_y1 = y1;
   _prev_bg = _current.color_bg;
 
-  drawEye(cx - half, cy, _current, /*is_left=*/true);
-  drawEye(cx + half, cy, _current, /*is_left=*/false);
+  EyeParams l = _current, r = _current;
+  l.look_x += _cross * 1.6f;
+  r.look_x -= _cross * 1.6f;
+  l.look_y += _cross * 0.6f;
+  r.look_y += _cross * 0.6f;
+  drawEye(cx - half, cy, l, /*is_left=*/true);
+  drawEye(cx + half, cy, r, /*is_left=*/false);
 }

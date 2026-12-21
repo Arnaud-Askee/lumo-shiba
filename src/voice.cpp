@@ -123,11 +123,48 @@ const sr_cmd_t COMMANDS[] = {
   {(int)Command::CHEESE,  "=FRbMns"},
   {(int)Command::CHEESE,  "=FbMnr"},
   {(int)Command::CHEESE,  "=FWbMar"},
+  // #48. "bisou" /bizu/.
+  {(int)Command::KISS, "bee zoo"},
+  {(int)Command::KISS, "bizou"},
+  {(int)Command::KISS, "be zoo"},
+  {(int)Command::KISS, "bee zu"},
+  {(int)Command::KISS, "bee sue"},
+  {(int)Command::KISS, "bisou"},
+  // "dodo" /dodo/.
+  {(int)Command::SLEEP, "doe doe"},
+  {(int)Command::SLEEP, "dodo"},
+  {(int)Command::SLEEP, "dough dough"},
+  {(int)Command::SLEEP, "dodoe"},
+  {(int)Command::SLEEP, "toe doe"},
+  // "café" /kafe/. Altijd met de é erbij (d): alleen "KaF" is te kort en ving
+  // ook "croquette" en losse geluiden.
+  {(int)Command::COFFEE, "ka fay"},
+  {(int)Command::COFFEE, "=KaFd"},
+  {(int)Command::COFFEE, "=KnFd"},
+  {(int)Command::COFFEE, "=KcFd"},
+  {(int)Command::COFFEE, "=KaFm"},
+  // "danse" /dɑ̃s/: neusklank, tussen "dance" en "donce".
+  {(int)Command::DANCE, "dance"},
+  {(int)Command::DANCE, "donce"},
+  {(int)Command::DANCE, "dahns"},
+  {(int)Command::DANCE, "dawnce"},
+  {(int)Command::DANCE, "don ce"},
+  // "croquette" /kʁɔkɛt/: de Franse r valt soms weg. f = e (met), b/c/e = o.
+  {(int)Command::KIBBLE, "croquette"},
+  {(int)Command::KIBBLE, "crow ket"},
+  {(int)Command::KIBBLE, "=KRbKfT"},
+  {(int)Command::KIBBLE, "=KReKfT"},
+  {(int)Command::KIBBLE, "=KRcKfT"},
+  {(int)Command::KIBBLE, "=KbKfT"},
+  {(int)Command::KIBBLE, "=KeKfT"},
+  {(int)Command::KIBBLE, "=KWbKfT"},
+  {(int)Command::KIBBLE, "=KRbKaT"},
 };
 
 const char* command_name(int id) {
-  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM", "PIPI", "SIT", "CHEESE"};
-  return (id >= 0 && id < 11) ? N[id] : "?";
+  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM", "PIPI", "SIT", "CHEESE",
+                                  "KISS", "SLEEP", "COFFEE", "DANCE", "KIBBLE"};
+  return (id >= 0 && id < 16) ? N[id] : "?";
 }
 
 volatile int8_t g_pending = (int8_t)Command::NONE;
@@ -196,7 +233,7 @@ void initTask(void*) {
   heap_caps_malloc_extmem_enable(64);   // zoals in setup()
   if (err == ESP_OK) {
     g_running = true;
-    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis, fromage)");
+    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis, fromage, bisou, dodo, cafe, danse, croquette)");
   } else {
     g_start_err = (int)err;
     Serial.printf("[voice] ESP-SR start faalde (%d) -- alleen klap-detectie. "

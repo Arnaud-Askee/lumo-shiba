@@ -120,6 +120,7 @@ enum class AppMode : uint8_t {
   MEDIA,        // muziek op de telefoon: hoes, titel, artiest (#28)
   SCREAM,       // spraak "chouchoute": shiba-kop zoals de emoji 😱 (#29)
   PIPI,         // spraak "pipi": shiba houdt het op voor de wc (#42)
+  SCENE,        // scenes van #48, welke staat in g_scene
   SIT,          // spraak "assis": zit en wacht op snoepjes (#43)
   SICK,         // ondersteboven gehouden: misselijke kop (#41)
 };
@@ -205,7 +206,8 @@ static size_t g_photo_index = 0;
 // Schatten (#41). Wat de telefoon als gevonden kan noteren. 0..10 = de spraakcommando's
 // (voice::Command); de momenten van de dag leidt de telefoon zelf af.
 enum Treasure : uint8_t {
-  T_CARESS = 20, T_PICKUP, T_CLAP, T_TICKLE, T_WAKE, T_UPSIDE, T_TREAT, T_MUSIC,
+  T_CARESS = 20, T_PICKUP, T_CLAP, T_TICKLE, T_WAKE, T_UPSIDE, T_TREAT, T_MUSIC, T_BOOP, T_SPIN,
+  T_PEEK = 40,   // 30..33 zijn de momenten
 };
 static void treasure(uint8_t id);
 
@@ -764,6 +766,11 @@ static bool registerTapAndCheckSpam(uint8_t tap_weight) {
   return false;
 }
 
+static uint32_t g_sneeze_ms = 0;   // boop (#48): moment van loslaten, 0 = geen
+static bool inBoopZone(int16_t x, int16_t y);
+static void startSneeze(uint32_t now);
+static void cancelBoop();
+
 static void handleEyesInput(TouchEvent te) {
   // Tijdens ANGRY mokt Lumo en negeert hij alle touch/swipe input.
   // IMU pickup wordt apart afgehandeld (buiten deze functie) en blijft werken.
@@ -792,11 +799,19 @@ static void handleEyesInput(TouchEvent te) {
     if (registerTapAndCheckSpam(weight)) {
       Serial.println(">>> ANGRY (te veel tikken)");
       treasure(T_TICKLE);
+      cancelBoop();
       triggerEmotion(Emotion::ANGRY, ANGRY_DURATION_MS, 1.0f);
       eyes.shake(4, 2500);   // subtiele tril van irritatie
       audio.playScream();    // geïrriteerde blaf
       return;
     }
+  }
+
+  // Tussen de ogen getikt (#48): boop, geen gewone tik.
+  if (te == TouchEvent::SINGLE_TAP || te == TouchEvent::DOUBLE_TAP) {
+    const TouchPoint p = touch.lastTapPoint();
+    if (g_sneeze_ms) return;
+    if (inBoopZone(p.x, p.y)) { startSneeze(millis()); return; }
   }
 
   if (te == TouchEvent::SINGLE_TAP) {
@@ -2223,6 +2238,144 @@ static void startOrbit(uint32_t now, bool cheese) {
   triggerEmotion(Emotion::HAPPY, STICK_ANIM_MS, 0.2f);
 }
 
+// --- Scenes van #48 -------------------------------------------------------------
+enum class Scene : uint8_t { KISS, SLEEP, COFFEE, DANCE, KIBBLE, DIZZY, PEEK, COUNT };
+static constexpr uint32_t SCENE_MS[] = {4500, 7000, 6000, 7200, 7400, 4800, 2800};
+static Scene    g_scene          = Scene::KISS;
+static uint32_t g_scene_start_ms = 0;
+static bool     g_peek_hidden    = false;   // hand ligt nog op het scherm
+static bool     g_nap            = false;   // "dodo": aanraken maakt hem ook wakker
+
+static void startScene(Scene s) {
+  Serial.printf(">>> scene %d\n", (int)s);
+  g_scene          = s;
+  g_scene_start_ms = millis();
+  g_mode           = AppMode::SCENE;
+  if (s == Scene::DANCE) audio.playDance();
+  g_peek_hidden    = false;
+}
+
+static void drawScene(uint32_t t) {
+  switch (g_scene) {
+    case Scene::KISS:   scenes::drawKiss(gfx, t);   break;
+    case Scene::SLEEP:  scenes::drawSleep(gfx, t);  break;
+    case Scene::COFFEE: scenes::drawCoffee(gfx, t); break;
+    case Scene::DANCE:  scenes::drawDance(gfx, t);  break;
+    case Scene::KIBBLE: scenes::drawKibble(gfx, t); break;
+    case Scene::DIZZY:  scenes::drawDizzy(gfx, t);  break;
+    case Scene::PEEK:   scenes::drawPeek(gfx, t, g_peek_hidden); break;
+    default: break;
+  }
+}
+
+static void screenOff();
+
+static bool renderScene() {
+  const uint32_t t = g_peek_hidden ? 0 : millis() - g_scene_start_ms;
+  if (t < SCENE_MS[(int)g_scene]) {
+    drawScene(t);
+    return true;
+  }
+  g_mode = AppMode::EYES;
+  switch (g_scene) {
+    case Scene::SLEEP:
+      screenOff();
+      g_nap = true;
+      break;
+    case Scene::KISS:   triggerEmotion(Emotion::LOVE, 1800, 0.3f);      break;
+    case Scene::COFFEE: triggerEmotion(Emotion::SURPRISED, 2000, 0.5f); break;
+    default:            triggerEmotion(Emotion::HAPPY, 1500, 0.3f);     break;
+  }
+  return false;
+}
+
+// Tik tijdens een scene = stoppen; uit "dodo" schrikt hij wakker.
+static void handleSceneInput() {
+  if (g_scene == Scene::PEEK) return;   // resten van de hand
+  g_mode = AppMode::EYES;
+  if (g_scene == Scene::SLEEP) triggerEmotion(Emotion::SURPRISED, SURPRISED_DURATION_MS, 1.0f);
+}
+
+// Cache-cache: hand op het scherm, en weer weg.
+static void tickPeek(uint32_t now) {
+  static uint32_t since = 0;
+  if (g_mode == AppMode::SCENE && g_scene == Scene::PEEK && g_peek_hidden) {
+    noteInteraction();
+    if (touch.covered()) return;
+    g_peek_hidden    = false;
+    g_scene_start_ms = now;
+    treasure(T_PEEK);
+    return;
+  }
+  if (!touch.covered()) { since = 0; return; }
+  if (!since) since = now;
+  if (now - since < 400 || g_mode != AppMode::EYES) return;
+  startScene(Scene::PEEK);
+  g_peek_hidden = true;
+}
+
+// Boop: vinger tussen de ogen. Scheel kijken, en bij loslaten niezen.
+static constexpr uint32_t SNEEZE_AFTER_MS = 450;
+static bool     g_boop_hold  = false;
+static bool     g_sneezed    = false;
+
+static bool inBoopZone(int16_t x, int16_t y) {
+  return abs(x - LCD_WIDTH / 2) < 55 && y > 140 && y < 310;
+}
+
+static void cancelBoop() {
+  g_boop_hold = false;
+  g_sneeze_ms = 0;
+  eyes.setCross(0.0f);
+}
+
+static void startSneeze(uint32_t now) {
+  g_boop_hold = false;
+  g_sneeze_ms = now ? now : 1;
+  g_sneezed   = false;
+  eyes.setCross(1.0f);
+  eyes.setLookTarget(0.0f, 0.4f);
+  Serial.println(">>> BOOP");
+  treasure(T_BOOP);
+  noteInteraction();
+}
+
+// true = deze aanraking is van de boop, niet van het aaien.
+static bool tickBoop(uint32_t now) {
+  if (g_mode != AppMode::EYES || emotions.current() == Emotion::ANGRY) {
+    if (g_boop_hold || g_sneeze_ms) cancelBoop();
+    return false;
+  }
+  if (g_sneeze_ms) {
+    const int32_t t = (int32_t)(now - g_sneeze_ms);
+    if (!g_sneezed && t >= (int32_t)SNEEZE_AFTER_MS) {
+      g_sneezed = true;
+      eyes.setCross(0.0f);
+      eyes.setLookTarget(0.0f, 0.0f);
+      triggerEmotion(Emotion::HAPPY, 900, 0.6f);   // ogen dichtgeknepen
+      eyes.shake(18, 500);
+    }
+    if (t >= (int32_t)SNEEZE_AFTER_MS + 700) g_sneeze_ms = 0;
+    return true;
+  }
+  if (!touch.isTouched()) {
+    if (g_boop_hold) { startSneeze(now); return true; }
+    return false;
+  }
+  if (g_petting || !inBoopZone(touch.downX(), touch.downY())) return false;
+  const int dx = touch.touchX() - touch.downX(), dy = touch.touchY() - touch.downY();
+  if (dx * dx + dy * dy > 26 * 26) {   // hij beweegt: dan is het aaien
+    if (g_boop_hold) cancelBoop();
+    return false;
+  }
+  if (!g_boop_hold && now - touch.touchDownMs() >= 80) {
+    g_boop_hold = true;
+    eyes.setCross(1.0f);
+    eyes.setLookTarget(0.0f, 0.4f);
+  }
+  return g_boop_hold;
+}
+
 static bool     g_treat_active   = false;
 static uint8_t  g_treats_waiting = 0;
 static uint32_t g_sick_start_ms  = 0;
@@ -2404,6 +2557,7 @@ static void screenOn() {
   treasure(T_WAKE);   // ook wakker via de linkerknop of "Vulk", niet alleen uit de diepe slaap
   Serial.println(">>> scherm aan");
   g_screen_off = false;
+  g_nap        = false;
   panel->displayOn();
   g_applied_brightness = 0;   // tickScreenSaver zet de helderheid opnieuw
   eyes.invalidate();
@@ -2513,6 +2667,11 @@ static void tickVoice() {
       Serial.println(">>> FROMAGE (kaas)");
       startOrbit(now, true);
       break;
+    case voice::Command::KISS:   startScene(Scene::KISS);   break;
+    case voice::Command::SLEEP:  startScene(Scene::SLEEP);  break;
+    case voice::Command::COFFEE: startScene(Scene::COFFEE); break;
+    case voice::Command::DANCE:  startScene(Scene::DANCE);  break;
+    case voice::Command::KIBBLE: startScene(Scene::KIBBLE); break;
     default:
       break;
   }
@@ -2941,6 +3100,28 @@ static void tickSerialCommands() {
     } else if (strcmp(line, "cheese") == 0) {
       startOrbit(millis(), true);
       noteInteraction();
+    } else if (strncmp(line, "scene ", 6) == 0) {
+      const int s = atoi(line + 6);
+      if (s >= 0 && s < (int)Scene::COUNT) startScene((Scene)s);
+      noteInteraction();
+    } else if (strcmp(line, "boop") == 0) {
+      g_mode = AppMode::EYES;
+      startSneeze(millis());
+    } else if (strncmp(line, "shot ", 5) == 0) {
+      // Diagnose: "shot scene ms" tekent een frame en stuurt de framebuffer (ruw).
+      unsigned s = 0, t = 0;
+      if (sscanf(line + 5, "%u %u", &s, &t) == 2 && s < (unsigned)Scene::COUNT) {
+        const Scene keep = g_scene;
+        g_scene = (Scene)s;
+        drawScene(t);
+        g_scene = keep;
+        eyes.invalidate();
+        Serial.print("\nSHOT\n");
+        const uint8_t* fb = (const uint8_t*)gfx->getFramebuffer();
+        for (size_t i = 0; i < LCD_WIDTH * LCD_HEIGHT * 2;) {
+          i += Serial.write(fb + i, min((size_t)4096, (size_t)(LCD_WIDTH * LCD_HEIGHT * 2 - i)));
+        }
+      }
     } else if (strcmp(line, "treat") == 0) {
       if (g_mode == AppMode::SIT) giveTreat(millis());
     } else if (strcmp(line, "sick") == 0) {
@@ -2949,8 +3130,8 @@ static void tickSerialCommands() {
       noteInteraction();
     } else if (strcmp(line, "imu") == 0) {
       const MotionSample& s = imu.lastSample();
-      Serial.printf("[imu] %.2f %.2f %.2f | rechtop %.2f | omgekeerd %d\n",
-                    s.ax, s.ay, s.az, uprightness(), g_upside_down);
+      Serial.printf("[imu] %.2f %.2f %.2f | rechtop %.2f | omgekeerd %d | draai %.0f\n",
+                    s.ax, s.ay, s.az, uprightness(), g_upside_down, imu.spinDegrees());
     } else if (strcmp(line, "day") == 0) {
       days::print();
       const time_t t = time(nullptr);
@@ -3152,6 +3333,12 @@ void loop() {
     imu.consumeEvent();
     touch.consumeEvent();
     if (audio.clapPending()) audio.consumeClap();
+    if (g_nap && touch.isTouched()) {   // uit "dodo" ook met een aai wakker
+      screenOn();
+      g_suppress_touch_event = true;
+      triggerEmotion(Emotion::SURPRISED, SURPRISED_DURATION_MS, 1.0f);
+      return;
+    }
     tickVoice();
     tickBle(now);
     const uint32_t frame_ms = millis() - now;
@@ -3174,6 +3361,16 @@ void loop() {
     // Geen blaf meer bij schudden: alleen de ogen (blaf blijft voor boosheid).
   }
 
+  if (imu.peekEvent() == MotionEvent::SPUN) {
+    imu.consumeEvent();
+    Serial.println(">>> TOUPIE (duizelig)");
+    treasure(T_SPIN);
+    noteInteraction();
+    startScene(Scene::DIZZY);
+  }
+
+  if (g_mode != AppMode::SCENE || g_scene != Scene::DANCE) audio.stopDance();
+  tickPeek(now);
   tickVoice();
   tickBle(now);
   tickAgendaReminder(now);
@@ -3195,7 +3392,7 @@ void loop() {
 
   // Aaien (#7) voor de event-routering: bij loslaten na een aai-emotie
   // wordt het eventuele swipe-event hieronder ingeslikt.
-  tickPetting(now);
+  if (!tickBoop(now)) tickPetting(now);
 
   // Touch events routeren op basis van huidige mode.
   const TouchEvent te = touch.peekEvent();
@@ -3216,6 +3413,7 @@ void loop() {
         case AppMode::WALK:     g_mode = AppMode::EYES;      break;   // tik = stoppen
         case AppMode::SCREAM:   g_mode = AppMode::EYES;      break;
         case AppMode::PIPI:     g_mode = AppMode::EYES;      break;
+        case AppMode::SCENE:    handleSceneInput();          break;
         case AppMode::SICK:     g_mode = AppMode::EYES;      break;
         case AppMode::SIT:      handleSitInput(te);          break;
         default:                handleSubscreenInput(te);    break;
@@ -3279,6 +3477,10 @@ void loop() {
     }
     s_menu_drawn    = true;     // canvas bevat de scene: ogen straks volledig wissen
     s_last_menu_key = 0;
+  } else if (g_mode == AppMode::SCENE) {
+    if (renderScene()) gfx->flush();
+    s_menu_drawn    = true;
+    s_last_menu_key = 0;
   } else if (g_mode == AppMode::PIPI || g_mode == AppMode::SIT || g_mode == AppMode::SICK) {
     bool busy;
     if (g_mode == AppMode::SIT) {
@@ -3303,7 +3505,7 @@ void loop() {
     // animatie en de frame erna dus ook volledig wissen + flushen.
     static bool s_overlay_prev = false;
     // Botten / hartjes / luister-ring vallen buiten de ogen: volledig wissen.
-    const bool overlay = g_stick_active || g_hug_active || g_listen_until_ms;
+    const bool overlay = g_stick_active || g_hug_active || g_listen_until_ms || g_sneeze_ms;
     if (s_menu_drawn || overlay || s_overlay_prev) eyes.invalidate();
     s_overlay_prev = overlay;
     const uint32_t t0 = micros();
@@ -3314,6 +3516,7 @@ void loop() {
       eyes.setLookTarget(0.0f, 0.0f);
     }
     if (g_hug_active && !drawHugAnimation()) g_hug_active = false;
+    if (g_sneeze_ms && g_sneezed) scenes::drawSneeze(gfx, millis() - g_sneeze_ms - SNEEZE_AFTER_MS);
     if (g_listen_until_ms) {
       // Luistert na "Vulk" (#24): dunne ring langs de rand in de themakleur.
       gfx->fillArc(LCD_WIDTH / 2, LCD_HEIGHT / 2, LCD_WIDTH / 2 - 2,
@@ -3356,6 +3559,7 @@ void loop() {
         case AppMode::WALK:
         case AppMode::SCREAM:
         case AppMode::PIPI:
+        case AppMode::SCENE:
         case AppMode::SIT:
         case AppMode::SICK:        break;   // hierboven afgehandeld
       }

@@ -3,13 +3,14 @@
 #include <Arduino.h>
 #include <Wire.h>
 
-#include "TouchDrvCSTXXX.hpp"
+#include "touch/TouchDrvCST92xx.h"
 #include "pin_config.h"
 
 namespace {
 
-TouchDrvCSTXXX cst;
+TouchDrvCST92xx cst;   // rechtstreeks: de algemene driver geeft "hand op het scherm" niet door
 constexpr uint8_t  TOUCH_I2C_ADDR = 0x5A;
+volatile bool g_palm = false;   // gezet door de driver tijdens getPoint()
 
 // Tap-criteria: tik = kort indrukken, korte tijd, weinig beweging.
 constexpr uint32_t MAX_TAP_DURATION_MS  = 250;
@@ -40,6 +41,7 @@ bool Touch::begin() {
   // Geen hardware-mirror: rotatie doen we zelf in tick() zodat die matcht met
   // de canvas-rotatie. Dat houdt de transformaties op 1 plek.
 
+  cst.setCoverScreenCallback([](void*) { g_palm = true; });
   _ready = true;
   Serial.println("[touch] OK");
   return true;
@@ -62,8 +64,16 @@ static constexpr uint32_t RELEASE_DEBOUNCE_MS = 60;
 void Touch::tick(uint32_t now_ms) {
   if (!_ready) return;
 
-  int16_t xs[1], ys[1];
+  // De driver schrijft ALLE vingers weg (CST9217: 2), ook al vraag je er een.
+  int16_t xs[5], ys[5];
+  g_palm = false;
   const uint8_t n = cst.getPoint(xs, ys, 1);
+  if (g_palm) _cover_ms = now_ms;
+  const bool covered = _cover_ms && now_ms - _cover_ms < 200;
+  if (covered != _covered) {
+    _covered = covered;
+    Serial.printf("[touch] hand op het scherm: %d\n", covered);
+  }
   const bool contact = (n > 0);
   if (contact) {
     applyRotation(xs[0], ys[0], _rotation);

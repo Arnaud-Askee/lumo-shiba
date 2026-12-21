@@ -17,7 +17,7 @@ class Treasure {
 }
 
 /// Nombre de trésors qui débloque chaque souvenir (Hunt.STEPS côté natif).
-const kSteps = [7, 14, 23];
+const kSteps = [10, 20, 31];
 
 const kFamilyIntro = {
   Family.words: 'Appelle Vulc par son nom, attends qu’il te regarde, puis dis un mot. '
@@ -39,6 +39,11 @@ const kTreasures = [
   Treasure(8, Family.words, 'Pipi', 'il a une grosse envie.', 'drop'),
   Treasure(9, Family.words, 'Assis', 'il s’assoit et attend sagement.', 'chair'),
   Treasure(10, Family.words, 'Fromage', 'du fromage tourne autour de sa tête.', 'cheese'),
+  Treasure(11, Family.words, 'Bisou', 'il t’embrasse et laisse une trace.', 'lips'),
+  Treasure(12, Family.words, 'Dodo', 'il bâille et s’endort sous la lune.', 'bed'),
+  Treasure(13, Family.words, 'Café', 'une tasse, et il est bien réveillé.', 'coffee'),
+  Treasure(14, Family.words, 'Danse', 'il danse sous les projecteurs.', 'music'),
+  Treasure(15, Family.words, 'Croquette', 'il vide sa gamelle.', 'bowl'),
   Treasure(20, Family.gestures, 'Caresse', 'continue, et ses yeux deviennent des cœurs.', 'hand'),
   Treasure(21, Family.gestures, 'Décollage', 'soulève-le, il est tout surpris.', 'lift'),
   Treasure(22, Family.gestures, 'Bravo', 'appelle-le, tape dans tes mains : il aboie.', 'clap'),
@@ -46,6 +51,9 @@ const kTreasures = [
   Treasure(24, Family.gestures, 'Réveil', 'il dormait, tu l’as réveillé.', 'zzz'),
   Treasure(25, Family.gestures, 'Tête en bas', 'retourne-le, il a la nausée.', 'sick'),
   Treasure(26, Family.gestures, 'Friandise', 'touche-le quand il est assis.', 'cookie'),
+  Treasure(28, Family.gestures, 'Boop', 'un doigt entre ses yeux, et il éternue.', 'boop'),
+  Treasure(29, Family.gestures, 'Toupie', 'fais-le tourner, il a la tête qui tourne.', 'spin'),
+  Treasure(40, Family.gestures, 'Cache-cache', 'cache-le avec ta main : coucou !', 'peek'),
   Treasure(27, Family.moments, 'Musique', 'il écoute ta musique avec toi.', 'deezer', Color(0xFFA238FF)),
   Treasure(30, Family.moments, 'Soirée', 'tu lui as parlé après 17 h.', 'moon'),
   Treasure(31, Family.moments, 'Lève-tôt', 'tu lui as parlé avant 8 h 30.', 'sunrise'),

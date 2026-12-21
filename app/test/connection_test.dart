@@ -182,7 +182,7 @@ void main() {
       await t.pumpWidget(MaterialApp(theme: vulcTheme(), home: Shell(link: link)));
       await t.tap(find.text('Trésors'));
       await t.pump();
-      expect(find.text('? ? ?'), findsNWidgets(11));
+      expect(find.text('? ? ?'), findsNWidgets(16));
       for (final secret in ['Câlin', 'Fromage', 'Stick', 'Pipi']) {
         expect(find.textContaining(secret), findsNothing);
       }
@@ -193,7 +193,7 @@ void main() {
       await t.pump();
       await t.pump(const Duration(seconds: 1));
       expect(find.text('Câlin'), findsOneWidget);
-      expect(find.text('? ? ?'), findsNWidgets(10));
+      expect(find.text('? ? ?'), findsNWidgets(15));
       expect(find.textContaining('Nouveau trésor : Câlin'), findsOneWidget);
       await t.tap(find.text('? ? ?').first);
       await t.pump();

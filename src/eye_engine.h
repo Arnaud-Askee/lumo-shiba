@@ -84,6 +84,9 @@ class EyeEngine {
   // vloeiend naar dit punt bewogen.
   void setLookTarget(float x, float y);
 
+  // Scheel kijken (#48): 0 = normaal, 1 = beide pupillen naar de neus.
+  void setCross(float v) { _cross_target = v; }
+
   // Pixel-shift tegen AMOLED-inbranden (#14): verschuif de rustpositie van
   // beide ogen een paar pixels. Glijdt traag naar het nieuwe doel.
   void setBaseOffset(int16_t dx, int16_t dy) { _base_target_x = dx; _base_target_y = dy; }
@@ -112,6 +115,7 @@ class EyeEngine {
   EyeParams _current;
   EyeParams _target;
   float     _lerp_rate = 0.15f;
+  float     _cross = 0.0f, _cross_target = 0.0f;
 
   bool      _blink_active     = false;
   uint32_t  _blink_start_ms   = 0;

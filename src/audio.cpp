@@ -172,6 +172,53 @@ void micTask(void* /*arg*/) {
   }
 }
 
+// --- Dansmuziekje (#48) ----------------------------------------------------------
+// Eigen deuntje, live berekend: melodie + bas + een tikje op de tegenmaat.
+volatile bool dance_on = false;
+constexpr uint32_t STEP_MS = 240;   // achtste noot; 2 per danspas (BEAT 480 ms)
+// MIDI-noten, 0 = rust. 30 achtsten = 7,2 s.
+constexpr uint8_t MELODY[] = {72, 76, 79, 76, 81, 79, 76, 0,
+                              74, 77, 81, 77, 83, 81, 79, 0,
+                              84, 83, 81, 79, 81, 79, 76, 74,
+                              72, 0, 79, 0, 84, 0};
+constexpr uint8_t BASS[]   = {48, 55, 52, 55, 48, 55, 52, 55,
+                              50, 57, 53, 57, 55, 59, 55, 59,
+                              53, 60, 57, 60, 48, 55, 50, 55,
+                              48, 55, 55, 43, 48, 0};
+
+void playDanceBlocks() {
+  constexpr size_t FRAMES = 160;    // 10 ms
+  constexpr size_t STEP   = SAMPLE_RATE * STEP_MS / 1000;
+  int16_t  buf[FRAMES * 2];
+  float    pm = 0, pb = 0;          // fase 0..1
+  uint32_t rnd = 1;
+  const size_t total = sizeof(MELODY) * STEP;
+  float master = 1.0f;
+  for (size_t n = 0; n < total && master > 0.0f; n += FRAMES) {
+    const size_t i  = n / STEP;
+    const float  fm = MELODY[i] ? 440.0f * powf(2.0f, (MELODY[i] - 69) / 12.0f) / SAMPLE_RATE : 0;
+    const float  fb = BASS[i] ? 440.0f * powf(2.0f, (BASS[i] - 69) / 12.0f) / SAMPLE_RATE : 0;
+    for (size_t k = 0; k < FRAMES; k++) {
+      const float t   = (float)((n + k) % STEP) / STEP;       // 0..1 binnen de noot
+      const float att = t < 0.02f ? t / 0.02f : 1.0f;         // geen klik
+      const float env = att * (1.0f - t) * (1.0f - t * 0.5f);
+      pm += fm; if (pm >= 1) pm -= 1;
+      pb += fb; if (pb >= 1) pb -= 1;
+      const float sq  = pm < 0.25f ? 0.75f : -0.25f;          // smalle puls: vrolijk, helder
+      const float tri = pb < 0.5f ? 4 * pb - 1 : 3 - 4 * pb;
+      rnd = rnd * 1664525u + 1013904223u;
+      const float hat = (i & 1) && t < 0.12f ? ((int32_t)rnd / 2147483648.0f) * (1 - t / 0.12f) : 0;
+      if (!dance_on) master = master > 0.004f ? master - 0.004f : 0.0f;   // uitfaden
+      const float v = ((fm ? sq * 0.42f : 0) * env + (fb ? tri * 0.30f : 0) * env + hat * 0.10f) * master;
+      buf[2 * k] = buf[2 * k + 1] = (int16_t)(v * 26000.0f);
+    }
+    i2s.write((uint8_t*)buf, sizeof(buf));
+  }
+  memset(buf, 0, sizeof(buf));
+  for (int k = 0; k < 10; k++) i2s.write((uint8_t*)buf, sizeof(buf));
+  dance_on = false;
+}
+
 void screamTask(void* /*arg*/) {
   // I2S + ES8311 init binnen de task zelf op core 1 (zoals Waveshare doet).
   i2s.setPins(I2S_BCK, I2S_WS, I2S_DOUT, I2S_DIN, I2S_MCK);
@@ -209,7 +256,8 @@ void screamTask(void* /*arg*/) {
     // tot de buffer klaar is, dus deze task zit vast totdat de scream voorbij
     // is. Let op: loop() draait standaard OOK op core 1; het renderen loopt
     // door omdat i2s.write() blokkeert op DMA (task slaapt), niet busy-waits.
-    i2s.write((uint8_t*)scream_pcm, scream_pcm_len);
+    if (dance_on) playDanceBlocks();
+    else          i2s.write((uint8_t*)scream_pcm, scream_pcm_len);
 
     scream_ended_ms = millis();
     scream_pending  = false;
@@ -266,6 +314,15 @@ size_t Audio::readMic(void* out, size_t len) {
   if (read) processMicBlock((const int16_t*)out, read / sizeof(int16_t));
   return read;
 }
+
+void Audio::playDance() {
+  if (!_ready || !audio_ready || scream_pending) return;
+  dance_on = true;
+  scream_pending = true;   // de mics horen de speaker: zolang niet luisteren
+  xTaskNotifyGive(scream_task);
+}
+
+void Audio::stopDance() { dance_on = false; }
 
 void Audio::playScream() {
   if (!_ready || scream_pending || !scream_task) return;

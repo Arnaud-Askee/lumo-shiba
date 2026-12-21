@@ -60,6 +60,9 @@ class Touch {
   int16_t downX()     const { return _down_x; }
   int16_t downY()     const { return _down_y; }
 
+  // Een hele hand op het scherm (#48), gemeld door de touch-chip zelf.
+  bool    covered()   const { return _covered; }
+
   // Instelbaar: dubbel-tik venster (tweede tap binnen deze ms = DOUBLE_TAP).
   void setDoubleTapWindow(uint32_t ms) { _double_tap_window_ms = ms; }
 
@@ -84,6 +87,8 @@ class Touch {
   uint32_t   _first_tap_ms  = 0;
   uint32_t   _double_tap_window_ms = 350;
 
+  bool       _covered       = false;
+  uint32_t   _cover_ms      = 0;
   bool       _ready    = false;
   uint8_t    _rotation = 0;
 };

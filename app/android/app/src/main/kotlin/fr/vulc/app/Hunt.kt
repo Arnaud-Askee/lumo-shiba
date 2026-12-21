@@ -3,21 +3,22 @@ package fr.vulc.app
 /**
  * Règles de la chasse au trésor (#41), sans dépendance Android pour pouvoir
  * les tester. Le chien annonce des numéros (voir Treasure dans src/main.cpp) :
- * 0..10 = mots, 20..26 = gestes, 27 = musique. Les « moments » (30..33) sont déduits ici.
+ * 0..15 = mots, 20..26, 28, 29 et 40 = gestes, 27 = musique. Les « moments » (30..33) sont déduits ici.
  */
 object Hunt {
     const val WORD_WEATHER = 4
-    const val LAST_WORD = 10
+    const val LAST_WORD = 15
     const val MUSIC = 27        // la pochette est apparue sur Vulc (elle n'a rien fait : pas un jour joué)
+    const val PEEK = 40         // cache-cache
     const val EVENING = 30      // parlé après 17 h
     const val EARLY = 31        // parlé avant 8 h 30
     const val SEVEN_DAYS = 32   // sept jours différents, pas forcément de suite
     const val RAIN = 33         // la météo demandée un jour de pluie
 
-    val IDS: Set<Int> = ((0..LAST_WORD) + (20..MUSIC) + (EVENING..RAIN)).toSet()
+    val IDS: Set<Int> = ((0..LAST_WORD) + (20..29) + (EVENING..RAIN) + PEEK).toSet()
 
     /** Nombre de trésors qui débloque chaque photo souvenir. */
-    val STEPS = intArrayOf(7, 14, 23)
+    val STEPS = intArrayOf(10, 20, 31)
 
     data class State(val found: Set<Int> = emptySet(), val days: Set<String> = emptySet()) {
         /** Bit 0 = premier souvenir. */
@@ -29,7 +30,7 @@ object Hunt {
 
     /** [minutes] depuis minuit, [day] = date « 2026-12-21 », [weather] = code WMO ou -1. */
     fun record(s: State, id: Int, minutes: Int, day: String, weather: Int): State {
-        if (id !in IDS || id >= EVENING) return s
+        if (id !in IDS || id in EVENING..RAIN) return s
         val found = s.found.toMutableSet()
         found += id
         if (id <= LAST_WORD) {
