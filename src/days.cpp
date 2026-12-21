@@ -56,6 +56,19 @@ void clear() {
   save();
 }
 
+bool get(size_t i, uint8_t& month, uint8_t& day, const char*& text) {
+  for (const auto& e : g_entries) {
+    if (!e.month) continue;
+    if (i-- == 0) {
+      month = e.month;
+      day   = e.day;
+      text  = e.text;
+      return true;
+    }
+  }
+  return false;
+}
+
 void print() {
   for (const auto& e : g_entries) {
     if (e.month) Serial.printf("[dag] %02u/%02u \"%s\"\n", e.day, e.month, e.text);

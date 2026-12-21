@@ -201,6 +201,14 @@ static void openClock() {
 
 // Index van de getoonde foto in het PHOTO-scherm (#19).
 static size_t g_photo_index = 0;
+
+// Schatten (#41). Wat de telefoon als gevonden kan noteren. 0..10 = de spraakcommando's
+// (voice::Command); de momenten van de dag leidt de telefoon zelf af.
+enum Treasure : uint8_t {
+  T_CARESS = 20, T_PICKUP, T_CLAP, T_TICKLE, T_WAKE, T_UPSIDE, T_TREAT,
+};
+static void treasure(uint8_t id);
+
 // Foto-uploads via de app: teller en resultaat van de laatste (in INFO).
 static uint32_t g_photo_up_n  = 0;
 static bool     g_photo_up_ok = false;
@@ -783,6 +791,7 @@ static void handleEyesInput(TouchEvent te) {
     const uint8_t weight = (te == TouchEvent::DOUBLE_TAP) ? 2 : 1;
     if (registerTapAndCheckSpam(weight)) {
       Serial.println(">>> ANGRY (te veel tikken)");
+      treasure(T_TICKLE);
       triggerEmotion(Emotion::ANGRY, ANGRY_DURATION_MS, 1.0f);
       eyes.shake(4, 2500);   // subtiele tril van irritatie
       audio.playScream();    // geïrriteerde blaf
@@ -1093,6 +1102,160 @@ static String settingsJson() {
   return out;
 }
 
+static String infoJson();
+
+// --- Schatten en fotobeheer via CTL (#38, #41) -------------------------------
+
+// De hond onthoudt niets: een schat gaat meteen naar de telefoon, of vervalt na
+// een minuut (net wakker geworden, de telefoon verbindt nog).
+static constexpr uint32_t TREASURE_KEEP_MS = 60000;
+static struct { uint8_t id; uint32_t ms; } g_treasure_q[8];
+static uint8_t g_treasure_n = 0;
+
+static void treasure(uint8_t id) {
+  for (uint8_t i = 0; i < g_treasure_n; i++) {
+    if (g_treasure_q[i].id == id) return;
+  }
+  if (g_treasure_n < 8) g_treasure_q[g_treasure_n++] = {id, (uint32_t)millis()};
+}
+
+static void sendTreasures() {
+  while (g_treasure_n) {
+    const uint8_t msg[2] = {0x10, g_treasure_q[0].id};
+    if (millis() - g_treasure_q[0].ms < TREASURE_KEEP_MS) {
+      if (!ble::ctlReady() || !ble::sendCtl(msg, 2)) return;
+      Serial.printf("[schat] %u -> telefoon\n", msg[1]);
+    }
+    g_treasure_n--;
+    memmove(&g_treasure_q[0], &g_treasure_q[1], g_treasure_n * sizeof(g_treasure_q[0]));
+  }
+}
+
+static uint8_t* g_tx_photo = nullptr;   // foto die naar de app gaat (PSRAM)
+static size_t   g_tx_len = 0, g_tx_off = 0;
+
+static void sendWait(const uint8_t* d, size_t n) {
+  for (int i = 0; i < 50 && ble::connected() && !ble::sendCtl(d, n); i++) delay(4);
+}
+
+static void put32(uint8_t* p, uint32_t v) {
+  for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static void handleCtl(const uint8_t* msg, size_t len) {
+  char name[ble::CTL_MAX + 1] = {};
+  memcpy(name, msg + 1, len - 1);
+  uint8_t out[64];
+  bool ok = false;
+  switch (msg[0]) {
+    case 0x01: {
+      const size_t n = photos::allCount();
+      photos::Entry e;
+      if (n == 0) {
+        const uint8_t none[7] = {0x81};
+        sendWait(none, sizeof(none));
+      }
+      for (size_t i = 0; i < n && photos::entry(i, e); i++) {
+        out[0] = 0x81;
+        out[1] = (uint8_t)i;
+        out[2] = (uint8_t)n;
+        put32(out + 3, e.size);
+        const size_t l = strlen(e.name);
+        memcpy(out + 7, e.name, l);
+        sendWait(out, 7 + l);
+      }
+      return;
+    }
+    case 0x02: {
+      if (g_tx_photo) heap_caps_free(g_tx_photo);
+      g_tx_photo = photos::read(name, g_tx_len);
+      g_tx_off   = 0;
+      if (g_tx_photo) {
+        out[0] = 0x83;
+        put32(out + 1, g_tx_len);
+        const size_t l = strnlen(name, 40);
+        memcpy(out + 5, name, l);
+        sendWait(out, 5 + l);
+        return;
+      }
+      break;
+    }
+    case 0x03:
+      ok = photos::remove(name);
+      if (g_photo_index >= photos::count()) g_photo_index = 0;
+      ble::publishInfo(infoJson());
+      break;
+    case 0x04: {
+      const int idx = photos::indexOf(name);
+      ok = idx >= 0;
+      if (ok && !g_screen_off) {
+        g_photo_index = (size_t)idx;
+        g_mode        = AppMode::PHOTO;
+        noteInteraction();
+      }
+      break;
+    }
+    case 0x05:
+      if (len >= 2) {
+        photos::setUnlocked(msg[1]);
+        if (g_photo_index >= photos::count()) g_photo_index = 0;
+        ok = true;
+      }
+      break;
+    case 0x06:
+      ok = len >= 3 && days::set(msg[1], msg[2], name + 2);
+      break;
+    case 0x07: {
+      uint8_t n = 0, mo, d;
+      const char* text;
+      while (days::get(n, mo, d, text)) n++;
+      if (n == 0) {
+        const uint8_t none[5] = {0x87};
+        sendWait(none, sizeof(none));
+      }
+      for (uint8_t i = 0; i < n && days::get(i, mo, d, text); i++) {
+        const uint8_t head[5] = {0x87, i, n, mo, d};
+        memcpy(out, head, 5);
+        const size_t l = strlen(text);
+        memcpy(out + 5, text, l);
+        sendWait(out, 5 + l);
+      }
+      return;
+    }
+  }
+  const uint8_t res[3] = {0x84, msg[0], ok};
+  sendWait(res, 3);
+}
+
+static void tickCtl() {
+  uint8_t msg[ble::CTL_MAX];
+  size_t  len;
+  // Eerst de lopende foto afmaken: een tweede aanvraag wacht in de rij.
+  if (!g_tx_photo && ble::takeCtl(msg, len)) handleCtl(msg, len);
+  sendTreasures();
+  static uint32_t tx_ms = 0;
+  if (!g_tx_photo) {
+    if (millis() - tx_ms > 2000) ble::fastLink(false);   // er kan nog een foto volgen
+    return;
+  }
+  tx_ms = millis();
+  ble::fastLink(true);
+  uint8_t buf[256];
+  const size_t room = min(ble::ctlPayload(), sizeof(buf)) - 5;
+  for (int i = 0; i < 6 && g_tx_off < g_tx_len; i++) {
+    const size_t n = min(room, g_tx_len - g_tx_off);
+    buf[0] = 0x82;
+    put32(buf + 1, g_tx_off);
+    memcpy(buf + 5, g_tx_photo + g_tx_off, n);
+    if (!ble::sendCtl(buf, n + 5)) break;   // vol: volgende frame verder
+    g_tx_off += n;
+  }
+  if (g_tx_off >= g_tx_len || !ble::connected()) {
+    heap_caps_free(g_tx_photo);
+    g_tx_photo = nullptr;
+  }
+}
+
 static String infoJson() {
   JsonDocument d;
   d["fw"] = __DATE__ " " __TIME__;
@@ -1170,6 +1333,8 @@ static void tickBle(uint32_t now) {
 #endif
   }
 
+  tickCtl();
+
   String json;
   if (ble::takeSettings(json)) applySettingsJson(json);
 
@@ -1218,13 +1383,14 @@ static void tickBle(uint32_t now) {
   // Nieuwe foto van de app: opslaan en meteen laten zien.
   {
     const uint8_t* ph;
-    size_t ph_len;
-    if (ble::takePhoto(ph, ph_len)) {
-      const int idx = photos::add(ph, ph_len);
+    size_t  ph_len;
+    uint8_t slot;
+    if (ble::takePhoto(ph, ph_len, slot)) {
+      const int idx = photos::add(ph, ph_len, slot);
       ble::photoDone();
       g_photo_up_ok = idx >= 0;
       g_photo_up_n++;
-      if (idx >= 0 && !g_screen_off) {
+      if (idx >= 0 && !slot && !g_screen_off) {   // een verrassing niet tonen
         g_photo_index = (size_t)idx;
         g_mode        = AppMode::PHOTO;
         noteInteraction();
@@ -1375,6 +1541,7 @@ void setup() {
   // Lumo wakker schrikt van de aanraking.
   if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
     Serial.println("[sleep] wake op touch -> SURPRISED");
+    treasure(T_WAKE);
     triggerEmotion(Emotion::SURPRISED, SURPRISED_DURATION_MS, 1.0f);
   }
 
@@ -2020,6 +2187,7 @@ static constexpr uint16_t BONE_COLOR      = 0xF79A;   // roomwit
 
 static uint32_t g_stick_start_ms = 0;
 static bool     g_stick_active   = false;
+static bool     g_stick_cheese   = false;   // "fromage" (#46): kaas i.p.v. botten
 static uint32_t g_hug_start_ms   = 0;
 static bool     g_hug_active     = false;
 static uint32_t g_walk_start_ms  = 0;
@@ -2034,6 +2202,15 @@ static uint32_t g_pipi_start_ms  = 0;
 static uint32_t g_sit_start_ms   = 0;
 static uint32_t g_sit_until_ms   = 0;
 static uint32_t g_treat_start_ms = 0;
+
+static void startOrbit(uint32_t now, bool cheese) {
+  g_mode           = AppMode::EYES;
+  g_stick_start_ms = now;
+  g_stick_active   = true;
+  g_stick_cheese   = cheese;
+  triggerEmotion(Emotion::HAPPY, STICK_ANIM_MS, 0.2f);
+}
+
 static bool     g_treat_active   = false;
 static uint8_t  g_treats_waiting = 0;
 static uint32_t g_sick_start_ms  = 0;
@@ -2059,6 +2236,7 @@ static void giveTreat(uint32_t now) {
     g_treats_waiting++;
   }
   Serial.printf(">>> snoepje (%u wachten)\n", g_treats_waiting);
+  treasure(T_TREAT);
 }
 
 // Tikken = snoepje; vegen = stoppen (een tik mag hem hier niet wegsturen).
@@ -2120,6 +2298,7 @@ static void tickUpsideDown(uint32_t now) {
   g_upside_down = want;
   if (want) {
     Serial.println(">>> ONDERSTEBOVEN (misselijk)");
+    treasure(T_UPSIDE);
     noteInteraction();
     g_mode          = AppMode::SICK;
     g_sick_start_ms = now;
@@ -2146,6 +2325,7 @@ static void tickDayMessage(uint32_t now) {
     text = days::textFor(tm_v.tm_mon + 1, tm_v.tm_mday);
     // Kerst (#44): boompje op 24 en 25 december, tenzij er een eigen bericht is.
     if (!text && tm_v.tm_mon == 11 && (tm_v.tm_mday == 24 || tm_v.tm_mday == 25)) text = DAY_TREE;
+    if (!text && tm_v.tm_mon == 0 && tm_v.tm_mday == 1) text = "Bonne année !";
     love = text && strstr(text, "aime");
   }
   if (!text) text = "";
@@ -2166,6 +2346,19 @@ static void tickDayMessage(uint32_t now) {
 static void drawHeart(int16_t cx, int16_t cy, int16_t r, uint16_t col);
 static constexpr int16_t DAY_TREE_Y = 316;
 
+// UTF-8 -> CP437 van het ingebouwde lettertype, voor de Franse accenten.
+static String fontText(const String& s) {
+  static const struct { const char* utf; char cp; } MAP[] = {
+      {"é", '\x82'}, {"è", '\x8A'}, {"ê", '\x88'}, {"ë", '\x89'}, {"à", '\x85'},
+      {"â", '\x83'}, {"ç", '\x87'}, {"î", '\x8C'}, {"ï", '\x8B'}, {"ô", '\x93'},
+      {"ù", '\x97'}, {"û", '\x96'}, {"ü", '\x81'}, {"É", '\x90'}, {"À", 'A'},
+      {"’", '\''},
+  };
+  String out = s;
+  for (const auto& m : MAP) out.replace(m.utf, String(m.cp));
+  return out;
+}
+
 static void drawDayMessage(uint32_t now) {
   static const int8_t SHIFT[] = {0, 3, 6, 3, 0, -3, -6, -3};
   const int16_t dx = SHIFT[(now / 60000) % 8], dy = SHIFT[(now / 60000 + 2) % 8] / 2;
@@ -2174,11 +2367,12 @@ static void drawDayMessage(uint32_t now) {
     return;
   }
   const uint16_t col = g_day_love ? 0xFBD3 : 0xFE8F;
-  const int16_t w = (int16_t)g_day_msg.length() * 18 - 3;   // tekstgrootte 3
+  const String  s = fontText(g_day_msg);
+  const int16_t w = (int16_t)s.length() * 18 - 3;   // tekstgrootte 3
   gfx->setTextSize(3);
   gfx->setTextColor(col);
   gfx->setCursor(LCD_WIDTH / 2 - w / 2 + dx, 345 + dy);
-  gfx->print(g_day_msg);
+  gfx->print(s);
   if (g_day_love) drawHeart(LCD_WIDTH / 2 + dx, 398 + dy, 15, col);
 }
 
@@ -2237,6 +2431,7 @@ static void tickVoice() {
     screenOn();   // scherm uit (#22): "Vulk" maakt hem weer wakker
     // Zijn naam: blaf, strak aankijken, en VOICE_LISTEN_MS luisteren (#24).
     Serial.println(">>> VULK (naam) -- luistert");
+    treasure((uint8_t)c);
     noteInteraction();
     g_mode = AppMode::EYES;
     triggerEmotion(Emotion::NEUTRAL, VULK_STARE_MS, 1.0f);
@@ -2255,16 +2450,14 @@ static void tickVoice() {
     return;
   }
   g_listen_until_ms = 0;   // een commando per "Vulk"
+  treasure((uint8_t)c);
   g_stare_until_ms  = 0;
   eyes.setAutoBlink(true);
   noteInteraction();
   switch (c) {
     case voice::Command::STICK:
       Serial.println(">>> STICK (botten)");
-      g_mode = AppMode::EYES;
-      g_stick_start_ms = now;
-      g_stick_active   = true;
-      triggerEmotion(Emotion::HAPPY, STICK_ANIM_MS, 0.2f);
+      startOrbit(now, false);
       break;
     case voice::Command::PHOTOS:
       Serial.println(">>> PHOTOS");
@@ -2303,6 +2496,10 @@ static void tickVoice() {
       Serial.println(">>> ASSIS");
       startSit(now);
       break;
+    case voice::Command::CHEESE:
+      Serial.println(">>> FROMAGE (kaas)");
+      startOrbit(now, true);
+      break;
     default:
       break;
   }
@@ -2327,7 +2524,23 @@ static void drawBone(float cx, float cy, float angle, uint16_t col) {
   }
 }
 
-// Tekent de botten bovenop de ogen; geeft false als de animatie voorbij is.
+// Een punt gatenkaas: lichte bovenkant, voorkant met gaten.
+static void drawCheese(float cx, float cy, float angle) {
+  constexpr uint16_t TOP = 0xFF2E, FRONT = 0xFE25, HOLE = 0xDCC1;
+  const float c = cosf(angle), s = sinf(angle);
+  const auto X = [&](float x, float y) { return (int16_t)(cx + x * c - y * s); };
+  const auto Y = [&](float x, float y) { return (int16_t)(cy + x * s + y * c); };
+  const auto tri = [&](float x0, float y0, float x1, float y1, float x2, float y2, uint16_t col) {
+    gfx->fillTriangle(X(x0, y0), Y(x0, y0), X(x1, y1), Y(x1, y1), X(x2, y2), Y(x2, y2), col);
+  };
+  tri(-40, -4, 24, -30, 38, -4, TOP);
+  tri(-40, -4, 38, -4, 38, 24, FRONT);
+  tri(-40, -4, 38, 24, -40, 24, FRONT);
+  static const int8_t HOLES[][3] = {{-22, 10, 6}, {4, 4, 5}, {22, 13, 7}, {-2, 18, 4}, {16, -15, 4}};
+  for (const auto& h : HOLES) gfx->fillCircle(X(h[0], h[1]), Y(h[0], h[1]), h[2], HOLE);
+}
+
+// Tekent de botten (of de kaas) bovenop de ogen; geeft false als de animatie voorbij is.
 static bool drawStickAnimation() {
   const uint32_t t = millis() - g_stick_start_ms;
   if (t >= STICK_ANIM_MS) return false;
@@ -2336,8 +2549,9 @@ static bool drawStickAnimation() {
   const float base = (float)t / BONE_ORBIT_REV_MS * 2.0f * (float)M_PI;
   for (int i = 0; i < 3; i++) {
     const float a = base + i * 2.0f * (float)M_PI / 3.0f;
-    drawBone(cx + cosf(a) * BONE_ORBIT_R, cy + sinf(a) * BONE_ORBIT_R,
-             a * 2.0f, BONE_COLOR);   // draait ook om zichzelf
+    const float x = cx + cosf(a) * BONE_ORBIT_R, y = cy + sinf(a) * BONE_ORBIT_R;
+    if (g_stick_cheese) drawCheese(x, y, a * 2.0f);
+    else                drawBone(x, y, a * 2.0f, BONE_COLOR);   // draait ook om zichzelf
     if (i == 0) eyes.setLookTarget(cosf(a) * 0.8f, sinf(a) * 0.8f);   // volgt bot 1
   }
   return true;
@@ -2595,6 +2809,7 @@ static void tickPetting(uint32_t now) {
   if (path_px >= PET_LOVE_PX) {
     if (cur != Emotion::LOVE) {
       Serial.println(">>> LOVE (aaien)");
+      treasure(T_CARESS);
       triggerEmotion(Emotion::LOVE, PET_EMOTION_MS, 0.3f);
       emotion_by_pet = true;
     }
@@ -2709,6 +2924,9 @@ static void tickSerialCommands() {
       noteInteraction();
     } else if (strcmp(line, "sit") == 0) {
       startSit(millis());
+      noteInteraction();
+    } else if (strcmp(line, "cheese") == 0) {
+      startOrbit(millis(), true);
       noteInteraction();
     } else if (strcmp(line, "treat") == 0) {
       if (g_mode == AppMode::SIT) giveTreat(millis());
@@ -2858,6 +3076,7 @@ static uint32_t menuScreenKey() {
       break;
     case AppMode::PHOTO:
       mix(static_cast<uint32_t>(g_photo_index));
+      mix(photos::version());
       break;
     case AppMode::AGENDA:
       // Nieuwe gegevens; per minuut voor "bijna" en voorbije afspraken.
@@ -2935,6 +3154,7 @@ void loop() {
   if (imu.peekEvent() == MotionEvent::PICKED_UP) {
     imu.consumeEvent();
     Serial.println(">>> SCARED (pickup)");
+    treasure(T_PICKUP);
     g_mode = AppMode::EYES;
     triggerEmotion(Emotion::SCARED, SCARED_DURATION_MS, 1.0f);
     eyes.shake(14, 1200);
@@ -2950,6 +3170,7 @@ void loop() {
     audio.consumeClap();
     if (g_listen_until_ms) {
       Serial.println(">>> BLAF (klap na Vulk)");
+      treasure(T_CLAP);
       g_listen_until_ms = 0;
       g_stare_until_ms  = 0;
       eyes.setAutoBlink(true);

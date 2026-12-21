@@ -12,6 +12,7 @@ constexpr size_t MAX_TEXT    = 20;   // past op het ronde scherm in tekstgrootte
 void begin();
 bool set(uint8_t month, uint8_t day, const char* text);   // lege tekst = wissen
 void clear();
+bool get(size_t i, uint8_t& month, uint8_t& day, const char*& text);   // i-de ingevulde
 void print();                                             // naar serial
 
 // Bericht voor deze datum, of nullptr. Blijft geldig tot de volgende set().

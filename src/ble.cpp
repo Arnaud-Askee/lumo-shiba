@@ -5,12 +5,16 @@
 #include <BLEServer.h>
 #include <esp_heap_caps.h>
 #include <esp_mac.h>
+#include <host/ble_gap.h>
+#include <host/ble_gatt.h>
+#include <host/ble_hs.h>
 
 namespace ble {
 namespace {
 
 constexpr char SERVICE_UUID[]  = "5b1a0000-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char PHOTO_UUID[]    = "5b1a0009-6c75-4d6f-9e2a-8f3c1d2e4b70";
+constexpr char CTL_UUID[]      = "5b1a000a-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char INFO_UUID[]     = "5b1a0001-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char SETTINGS_UUID[] = "5b1a0002-6c75-4d6f-9e2a-8f3c1d2e4b70";
 constexpr char TIME_UUID[]     = "5b1a0003-6c75-4d6f-9e2a-8f3c1d2e4b70";
@@ -24,6 +28,7 @@ bool               g_active   = false;
 BLEServer*         g_server   = nullptr;
 BLECharacteristic* g_info     = nullptr;
 BLECharacteristic* g_settings = nullptr;
+BLECharacteristic* g_ctl      = nullptr;
 
 portMUX_TYPE  g_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool g_connected = false;
@@ -139,6 +144,7 @@ constexpr size_t PHOTO_MAX = 256 * 1024;
 uint8_t*       g_photo_buf   = nullptr;
 size_t         g_photo_size  = 0;
 size_t         g_photo_len   = 0;
+uint8_t        g_photo_slot  = 0;
 bool           g_photo_ok    = false;
 volatile bool  g_photo_ready = false;
 
@@ -154,6 +160,7 @@ class PhotoCb : public BLECharacteristicCallbacks {
         if (n < 5) return;
         g_photo_size = rdU32(b + 1);
         g_photo_len  = 0;
+        g_photo_slot = n >= 6 ? b[5] : 0;
         g_photo_ok   = g_photo_size > 0 && g_photo_size <= PHOTO_MAX;
         break;
       case 0x02: {  // data op offset (moet aansluiten)
@@ -173,6 +180,29 @@ class PhotoCb : public BLECharacteristicCallbacks {
         g_photo_ok = false;
         break;
     }
+  }
+};
+
+// CTL: kleine wachtrij, de app en het relais kunnen tegelijk iets vragen.
+struct CtlMsg { uint8_t len; uint8_t data[CTL_MAX]; };
+constexpr uint8_t CTL_QUEUE = 6;
+CtlMsg            g_ctl_q[CTL_QUEUE];
+volatile uint8_t  g_ctl_head = 0, g_ctl_count = 0;
+volatile bool     g_ctl_ready = false;
+
+class CtlCb : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* c) override {
+    String v = c->getValue();
+    if (v.length() == 0 || v.length() > CTL_MAX) return;
+    portENTER_CRITICAL(&g_mux);
+    if (g_ctl_count < CTL_QUEUE) {
+      CtlMsg& m = g_ctl_q[(g_ctl_head + g_ctl_count) % CTL_QUEUE];
+      m.len = (uint8_t)v.length();
+      memcpy(m.data, v.c_str(), m.len);
+      g_ctl_count = g_ctl_count + 1;
+    }
+    portEXIT_CRITICAL(&g_mux);
+    g_ctl_ready = true;
   }
 };
 
@@ -198,6 +228,7 @@ class ServerCb : public BLEServerCallbacks {
   }
   void onDisconnect(BLEServer* s) override {
     g_connected = false;
+    g_ctl_ready = false;
     Serial.println("[ble] app los -- opnieuw adverteren");
     if (g_adv_allowed) s->startAdvertising();
   }
@@ -296,6 +327,9 @@ void begin() {
   }
   svc->createCharacteristic(PHOTO_UUID, BLECharacteristic::PROPERTY_WRITE)
       ->setCallbacks(new PhotoCb());
+  g_ctl = svc->createCharacteristic(
+      CTL_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_NOTIFY);
+  g_ctl->setCallbacks(new CtlCb());
   svc->start();
 
   BLEAdvertising* adv = BLEDevice::getAdvertising();
@@ -409,8 +443,52 @@ bool takeTime(uint32_t& out) {
   return true;
 }
 
-bool takePhoto(const uint8_t*& data, size_t& len) {
+bool takeCtl(uint8_t* out, size_t& len) {
+  if (!g_ctl_count) return false;
+  portENTER_CRITICAL(&g_mux);
+  const CtlMsg& m = g_ctl_q[g_ctl_head];
+  len = m.len;
+  memcpy(out, m.data, m.len);
+  g_ctl_head  = (g_ctl_head + 1) % CTL_QUEUE;
+  g_ctl_count = g_ctl_count - 1;
+  portEXIT_CRITICAL(&g_mux);
+  return true;
+}
+
+bool ctlReady() { return g_connected && g_ctl_ready; }
+
+void fastLink(bool on) {
+  static uint16_t normal = 0;   // interval van daarvoor, om terug te zetten
+  if (!g_connected) { normal = 0; return; }
+  ble_gap_conn_desc d;
+  if (on == (normal != 0) || ble_gap_conn_find(g_link_handle, &d) != 0) return;
+  ble_gap_upd_params p = {};
+  p.itvl_min = p.itvl_max = on ? 12 : normal;   // x 1,25 ms
+  p.latency             = d.conn_latency;
+  p.supervision_timeout = d.supervision_timeout;
+  normal = on ? d.conn_itvl : 0;
+  if (on) ble_gap_set_data_len(g_link_handle, 251, 2120);   // grotere radiopakketten
+  ble_gap_update_params(g_link_handle, &p);
+}
+
+size_t ctlPayload() {
+  const uint16_t mtu = g_connected ? ble_att_mtu(g_link_handle) : 23;
+  return mtu > 23 ? mtu - 3 : 20;
+}
+
+// Rechtstreeks via NimBLE: BLECharacteristic::notify() meldt niet dat de
+// buffers vol zijn, en dan missen er stukken van een foto.
+bool sendCtl(const uint8_t* data, size_t len) {
+  if (!g_connected || !g_ctl) return false;
+  if (os_msys_num_free() < 6) return false;   // ruimte laten voor de rest van BLE
+  os_mbuf* om = ble_hs_mbuf_from_flat(data, len);
+  if (!om) return false;
+  return ble_gatts_notify_custom(g_link_handle, g_ctl->getHandle(), om) == 0;
+}
+
+bool takePhoto(const uint8_t*& data, size_t& len, uint8_t& slot) {
   if (!g_photo_ready) return false;
+  slot = g_photo_slot;
   data = g_photo_buf;
   len  = g_photo_len;
   return true;

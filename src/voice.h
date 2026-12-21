@@ -21,6 +21,7 @@ enum class Command : int8_t {
   SCREAM  = 7, // "chouchoute" -> shiba-kop zoals de emoji 😱 (#29)
   PIPI    = 8, // "pipi"    -> shiba voor de bezette wc (#42)
   SIT     = 9, // "assis"   -> zit en wacht op snoepjes (#43)
+  CHEESE  = 10, // "fromage" -> stukken kaas draaien rond zijn kop (#46)
 };
 
 // Start op de achtergrond zodra de audio-codecs klaar zijn. Mislukt ESP-SR

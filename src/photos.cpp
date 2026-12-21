@@ -11,7 +11,11 @@
 namespace photos {
 namespace {
 
-std::vector<String> g_files;
+struct Item { String path; uint32_t size; };
+std::vector<Item>   g_all;     // alles op het filesystem
+std::vector<String> g_files;   // wat zichtbaar is
+uint8_t             g_unlocked = 0;
+uint32_t            g_version  = 0;
 Arduino_GFX*        g_target = nullptr;
 JPEGDEC             g_jpeg;   // ~17 KB state: niet op de stack
 
@@ -28,10 +32,53 @@ bool isJpeg(const String& name) {
   return n.endsWith(".jpg") || n.endsWith(".jpeg");
 }
 
+// 1..SURPRISES voor "/photos/s<n>.jpg", anders 0.
+uint8_t surpriseSlot(const String& path) {
+  for (uint8_t i = 1; i <= SURPRISES; i++) {
+    if (path == String("/photos/s") + i + ".jpg") return i;
+  }
+  return 0;
+}
+
+bool hidden(const String& path) {
+  const uint8_t s = surpriseSlot(path);
+  return s && !(g_unlocked & (1 << (s - 1)));
+}
+
+void rebuild() {
+  g_files.clear();
+  for (const auto& it : g_all) {
+    if (!hidden(it.path)) g_files.push_back(it.path);
+  }
+  g_version++;
+}
+
+void rescan() {
+  g_all.clear();
+  File dir = LittleFS.open("/photos");
+  if (dir && dir.isDirectory()) {
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+      if (!f.isDirectory() && isJpeg(f.name())) {
+        g_all.push_back({String("/photos/") + f.name(), (uint32_t)f.size()});
+      }
+    }
+  }
+  std::sort(g_all.begin(), g_all.end(),
+            [](const Item& a, const Item& b) { return a.path < b.path; });
+  rebuild();
+}
+
+const Item* find(const char* name) {
+  const String path = String("/photos/") + name;
+  for (const auto& it : g_all) {
+    if (it.path == path) return &it;
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 void begin() {
-  g_files.clear();
   // Niet formatteren als er (nog) geen filesystem is: dat duurt seconden
   // en uploadfs schrijft het toch volledig.
   if (!LittleFS.begin(false)) {
@@ -39,24 +86,74 @@ void begin() {
     return;
   }
   g_mounted = true;
-  File dir = LittleFS.open("/photos");
-  if (dir && dir.isDirectory()) {
-    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
-      if (!f.isDirectory() && isJpeg(f.name())) {
-        g_files.push_back(String("/photos/") + f.name());
-      }
-    }
-  }
-  std::sort(g_files.begin(), g_files.end());
-  Serial.printf("[foto] %u foto's gevonden\n", (unsigned)g_files.size());
+  rescan();
+  Serial.printf("[foto] %u foto's gevonden, %u verborgen\n", (unsigned)g_files.size(),
+                (unsigned)(g_all.size() - g_files.size()));
 }
 
 size_t count() { return g_files.size(); }
 
 size_t totalBytes() { return g_mounted ? LittleFS.totalBytes() : 0; }
-size_t usedBytes() { return g_mounted ? LittleFS.usedBytes() : 0; }
+size_t usedBytes() {
+  if (!g_mounted) return 0;
+  size_t used = LittleFS.usedBytes();
+  for (const auto& it : g_all) {
+    // Per blok van 4 KB, zoals LittleFS het bewaart.
+    if (hidden(it.path)) used -= std::min(used, (size_t)((it.size + 4095) & ~4095u));
+  }
+  return used;
+}
 
-int add(const uint8_t* data, size_t len) {
+uint32_t version() { return g_version; }
+
+void setUnlocked(uint8_t mask) {
+  if (mask == g_unlocked) return;
+  g_unlocked = mask;
+  rebuild();
+  Serial.printf("[foto] verrassingen vrij: %u\n", mask);
+}
+
+size_t allCount() { return g_all.size(); }
+
+bool entry(size_t i, Entry& out) {
+  if (i >= g_all.size()) return false;
+  strlcpy(out.name, g_all[i].path.c_str() + 8, sizeof(out.name));   // na "/photos/"
+  out.size = g_all[i].size;
+  return true;
+}
+
+int indexOf(const char* name) {
+  const String path = String("/photos/") + name;
+  for (size_t i = 0; i < g_files.size(); i++) {
+    if (g_files[i] == path) return (int)i;
+  }
+  return -1;
+}
+
+bool remove(const char* name) {
+  const Item* it = find(name);
+  if (!it || !LittleFS.remove(it->path)) return false;
+  Serial.printf("[foto] %s gewist\n", name);
+  rescan();
+  return true;
+}
+
+uint8_t* read(const char* name, size_t& len) {
+  const Item* it = find(name);
+  if (!it) return nullptr;
+  File f = LittleFS.open(it->path, "r");
+  if (!f) return nullptr;
+  len = f.size();
+  uint8_t* buf = len ? (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM) : nullptr;
+  if (buf && f.read(buf, len) != len) {
+    heap_caps_free(buf);
+    buf = nullptr;
+  }
+  f.close();
+  return buf;
+}
+
+int add(const uint8_t* data, size_t len, uint8_t slot) {
   if (!data || len < 4 || data[0] != 0xFF || data[1] != 0xD8) {
     Serial.println("[foto] upload: geen JPEG");
     return -1;
@@ -78,30 +175,32 @@ int add(const uint8_t* data, size_t len) {
     if (!LittleFS.begin(true)) return -1;
     g_mounted = true;
   }
-  if (usedBytes() + len + 16 * 1024 > totalBytes()) {
+  if (slot > SURPRISES) return -1;
+  if (LittleFS.usedBytes() + len + 16 * 1024 > totalBytes()) {
     Serial.println("[foto] upload: geheugen vol");
     return -1;
   }
   LittleFS.mkdir("/photos");
   // Naam: u0001.jpg, u0002.jpg ... na de hoogste bestaande.
   int next = 1;
-  for (const String& f : g_files) {
-    if (f.startsWith("/photos/u")) next = max(next, (int)f.substring(9).toInt() + 1);
+  for (const auto& it : g_all) {
+    if (it.path.startsWith("/photos/u")) next = max(next, (int)it.path.substring(9).toInt() + 1);
   }
   char path[32];
-  snprintf(path, sizeof(path), "/photos/u%04d.jpg", next);
+  if (slot) snprintf(path, sizeof(path), "/photos/s%u.jpg", slot);
+  else      snprintf(path, sizeof(path), "/photos/u%04d.jpg", next);
   File f = LittleFS.open(path, "w");
   if (!f) return -1;
   const size_t wrote = f.write(data, len);
   f.close();
   if (wrote != len) {
     LittleFS.remove(path);
+    rescan();
     Serial.println("[foto] upload: schrijven mislukt");
     return -1;
   }
-  g_files.push_back(path);
-  std::sort(g_files.begin(), g_files.end());
-  const int idx = (int)(std::find(g_files.begin(), g_files.end(), String(path)) - g_files.begin());
+  rescan();
+  const int idx = slot ? 0 : indexOf(path + 8);
   Serial.printf("[foto] %s opgeslagen (%u bytes, %dx%d), %u/%u bytes gebruikt\n", path,
                 (unsigned)len, w, h, (unsigned)usedBytes(), (unsigned)totalBytes());
   return idx;

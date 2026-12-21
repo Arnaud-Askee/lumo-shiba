@@ -108,11 +108,26 @@ const sr_cmd_t COMMANDS[] = {
   {(int)Command::SIT,     "us see"},
   {(int)Command::SIT,     "ass see"},
   {(int)Command::SIT,     "ah sea"},
+  // "fromage" /fromaʒ/ (#46): de Franse r valt soms weg.
+  // Fonemen: b = oo, e = o, n = aa, a = ae, r = zj, q = dzj, s = sj.
+  {(int)Command::CHEESE,  "fromage"},
+  {(int)Command::CHEESE,  "fro marge"},
+  {(int)Command::CHEESE,  "=FRbMnr"},
+  {(int)Command::CHEESE,  "=FRbMar"},
+  {(int)Command::CHEESE,  "=FReMnr"},
+  {(int)Command::CHEESE,  "=FReMar"},
+  {(int)Command::CHEESE,  "=FRcMnr"},
+  {(int)Command::CHEESE,  "=FRbMnq"},
+  {(int)Command::CHEESE,  "=FRbMaq"},
+  {(int)Command::CHEESE,  "=FRbMas"},
+  {(int)Command::CHEESE,  "=FRbMns"},
+  {(int)Command::CHEESE,  "=FbMnr"},
+  {(int)Command::CHEESE,  "=FWbMar"},
 };
 
 const char* command_name(int id) {
-  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM", "PIPI", "SIT"};
-  return (id >= 0 && id < 10) ? N[id] : "?";
+  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM", "PIPI", "SIT", "CHEESE"};
+  return (id >= 0 && id < 11) ? N[id] : "?";
 }
 
 volatile int8_t g_pending = (int8_t)Command::NONE;
@@ -177,7 +192,7 @@ void initTask(void*) {
                                  onEvent, nullptr);
   if (err == ESP_OK) {
     g_running = true;
-    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis)");
+    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis, fromage)");
   } else {
     g_start_err = (int)err;
     Serial.printf("[voice] ESP-SR start faalde (%d) -- alleen klap-detectie. "

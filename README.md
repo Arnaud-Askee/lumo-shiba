@@ -45,20 +45,21 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 - Pickup detection via 6-axis IMU — Lumo gets startled when lifted (eyes only, no bark)
 - Clap after calling his name: he barks (claps are ignored otherwise)
 - Held upside down, he turns green
-- Messages of the day: a short text under the eyes for a whole day, stored on the device (serial command `day 01/01 Bonne annee`); on December 24 and 25, a small Christmas tree with blinking lights
+- Messages of the day: a short text under the eyes for a whole day, stored on the device (serial command `day 01/01 Bonne annee`); on December 24 and 25, a small Christmas tree with blinking lights; on January 1, « Bonne année ! »
 - USB plug/unplug events trigger emotion changes
 - Battery-aware mood — Lumo gets sleepy when low on power
 
 **Voice commands** (on-device, offline — Espressif ESP-SR MultiNet)
 - Call him **« Vulk »**: a thin ring in the eye color lights up around the screen and he stares at you; for 10 s he listens for one command:
   - **« Stick »** — three bones orbit his head for 5 s
+  - **« Fromage »** — same, with three wedges of cheese
   - **« Câlin »** — an avalanche of hearts for 5 s
   - **« Balade »** (or « promenade ») — a shiba walks along a path for 8 s
   - **« Assis »** — he sits down and waits; tap the screen to give him a treat, swipe to stop
   - **« Pipi »** — he really needs to go, but the bathroom is taken
   - **« Photos »**, **« Quelle heure »** / « heure », **« Météo »** — open that screen
 - Commands without « Vulk » first are ignored. The model is English: French words are listed as several English-like spellings in `src/voice.cpp` — add your own variants there
-- Serial commands: `voice` (status), `phon` (phonemes per phrase), `walk`, `pipi`, `sit`, `rec` (3 s raw mic dump)
+- Serial commands: `voice` (status), `phon` (phonemes per phrase), `walk`, `pipi`, `sit`, `cheese`, `rec` (3 s raw mic dump)
 
 **Swipe carousel** — Photos | Eyes | Clock | Weather, in a loop: swipe left or right to move between them. Every screen returns to the eyes after 10 s without interaction.
 

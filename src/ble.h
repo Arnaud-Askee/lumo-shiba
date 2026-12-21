@@ -27,6 +27,23 @@
 //                                   0x03 = klaar. Resultaat in INFO
 //                                   (up_n telt op, up_ok), plus fs_total
 //                                   en fs_used in bytes.
+//                                   0x01 met een extra byte slot 1..3 =
+//                                   verrassing (#41) i.p.v. gewone foto
+//   ...000A CTL       write/notify  foto's beheren, verrassingen, schatten (#38, #41)
+//     app -> hond:  0x01                      lijst van foto's
+//                   0x02 naam                 foto ophalen
+//                   0x03 naam                 foto wissen
+//                   0x04 naam                 foto tonen
+//                   0x05 mask:u8              vrijgegeven verrassingen; stuurt de
+//                                             app/het relais na elke verbinding
+//                   0x06 maand dag tekst      bericht van de dag (leeg = wissen)
+//                   0x07                      lijst van berichten
+//     hond -> app:  0x10 id                   schat gevonden, zie Treasure
+//                   0x81 i n size:u32 naam    een foto uit de lijst (n = 0: leeg)
+//                   0x82 off:u32 data         stuk van een foto
+//                   0x83 size:u32 naam        begin van een foto
+//                   0x84 opdracht ok          resultaat
+//                   0x87 i n maand dag tekst  een bericht (n = 0: geen)
 //
 // De BLE-callbacks draaien in de NimBLE-task. Ze zetten alleen data klaar;
 // toepassen (I2C, scherm, NVS) gebeurt in loop() via de take*()-functies.
@@ -64,7 +81,17 @@ bool takeArt(const uint8_t*& data, size_t& len, uint32_t& id);
 
 // Volledig ontvangen foto (JPEG in PSRAM). Na verwerken photoDone()
 // aanroepen: pas dan wordt een volgende upload aangenomen.
-bool takePhoto(const uint8_t*& data, size_t& len);
+bool takePhoto(const uint8_t*& data, size_t& len, uint8_t& slot);
 void photoDone();
+
+// CTL: opdracht van de app (ruwe bytes), op te halen in loop().
+constexpr size_t CTL_MAX = 64;
+bool takeCtl(uint8_t* out, size_t& len);
+
+// Notify op CTL. false = nu geen plaats (of niet verbonden): later opnieuw.
+bool sendCtl(const uint8_t* data, size_t len);
+size_t ctlPayload();     // hoeveel bytes er in een notify passen
+void fastLink(bool on);  // korte connectie-interval tijdens een overdracht
+bool ctlReady();         // de telefoon heeft op deze verbinding al iets gevraagd
 
 }  // namespace ble
