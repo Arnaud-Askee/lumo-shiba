@@ -43,7 +43,9 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
 - Touch gestures: tap, double-tap, swipe, tap-spam detection
 - Petting: keep a finger on the screen and stroke — the eyes follow your finger, Lumo gets happy, then heart-eyed
 - Pickup detection via 6-axis IMU — Lumo gets startled when lifted (eyes only, no bark)
-- Clap detection via the onboard microphones
+- Clap after calling his name: he barks (claps are ignored otherwise)
+- Held upside down, he turns green
+- Messages of the day: a short text under the eyes for a whole day, stored on the device (serial command `day 25/12 Joyeux Noel`)
 - USB plug/unplug events trigger emotion changes
 - Battery-aware mood — Lumo gets sleepy when low on power
 
@@ -52,9 +54,11 @@ Any 3D-printed enclosure, character design, or accessory you use Lumo with is yo
   - **« Stick »** — three bones orbit his head for 5 s
   - **« Câlin »** — an avalanche of hearts for 5 s
   - **« Balade »** (or « promenade ») — a shiba walks along a path for 8 s
+  - **« Assis »** — he sits down and waits; tap the screen to give him a treat, swipe to stop
+  - **« Pipi »** — he really needs to go, but the bathroom is taken
   - **« Photos »**, **« Quelle heure »** / « heure », **« Météo »** — open that screen
 - Commands without « Vulk » first are ignored. The model is English: French words are listed as several English-like spellings in `src/voice.cpp` — add your own variants there
-- Serial commands: `voice` (status), `phon` (phonemes per phrase), `walk`, `rec` (3 s raw mic dump)
+- Serial commands: `voice` (status), `phon` (phonemes per phrase), `walk`, `pipi`, `sit`, `rec` (3 s raw mic dump)
 
 **Swipe carousel** — Photos | Eyes | Clock | Weather, in a loop: swipe left or right to move between them. Every screen returns to the eyes after 10 s without interaction.
 

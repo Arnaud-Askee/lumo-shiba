@@ -21,6 +21,8 @@ bool ClockRtc::begin() {
   _ready = true;
 
   // Lees RTC en zet systeemtijd, mits de RTC een plausibel jaar heeft.
+  // Eerst de "oscillator stond stil"-vlag: die zit in het secondenregister.
+  const bool kept = rtc.isClockIntegrityGuaranteed();
   RTC_DateTime dt = rtc.getDateTime();
   const uint16_t y = dt.getYear();
   if (y >= 2020 && y <= 2099) {
@@ -34,6 +36,8 @@ bool ClockRtc::begin() {
     time_t t = mktime(&tm_v);
     struct timeval tv = {t, 0};
     settimeofday(&tv, nullptr);
+    _trusted = kept;
+    if (!kept) Serial.println("[rtc] heeft stilgestaan: tijd niet betrouwbaar");
     Serial.printf("[rtc] geladen: %04u-%02u-%02u %02u:%02u:%02u\n",
                   y, dt.getMonth(), dt.getDay(),
                   dt.getHour(), dt.getMinute(), dt.getSecond());
@@ -44,6 +48,7 @@ bool ClockRtc::begin() {
 }
 
 bool ClockRtc::saveSystemTimeToRtc() {
+  _trusted = true;   // net gezet, door de telefoon of met de hand
   if (!_ready) return false;
   time_t now = time(nullptr);
   struct tm tm_v;

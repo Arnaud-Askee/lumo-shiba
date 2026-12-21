@@ -24,6 +24,8 @@
 
 #include "audio.h"
 #include "clock_rtc.h"
+#include "days.h"
+#include "scenes.h"
 #include "emotion.h"
 #include "eye_engine.h"
 #include "i18n.h"
@@ -117,6 +119,9 @@ enum class AppMode : uint8_t {
   AGENDA,       // afspraken + mails van de telefoon (#23)
   MEDIA,        // muziek op de telefoon: hoes, titel, artiest (#28)
   SCREAM,       // spraak "chouchoute": shiba-kop zoals de emoji 😱 (#29)
+  PIPI,         // spraak "pipi": shiba houdt het op voor de wc (#42)
+  SIT,          // spraak "assis": zit en wacht op snoepjes (#43)
+  SICK,         // ondersteboven gehouden: misselijke kop (#41)
 };
 
 static AppMode g_mode = AppMode::EYES;
@@ -1008,7 +1013,7 @@ static void handleSubscreenInput(TouchEvent te) {
     if (g_mode == AppMode::VOLUME && onVolumeBar(touch.swipeStartY())) {
       audio.setVolume(g_volume_at_down);
     }
-    if (g_mode == AppMode::TIME) clock_rtc.saveSystemTimeToRtc();
+    if (g_mode == AppMode::TIME && clock_rtc.trusted()) clock_rtc.saveSystemTimeToRtc();
     const bool under_settings = (g_mode == AppMode::TIME ||
                                  g_mode == AppMode::LANGUAGE ||
                                  g_mode == AppMode::ORIENTATION);
@@ -1252,7 +1257,24 @@ static void tickBle(uint32_t now) {
 // Diagnose interne RAM tijdens het opstarten (serieel: "mem").
 static uint32_t g_mem_boot = 0, g_mem_pre_ble = 0, g_mem_post_ble = 0;
 
+// Waarom is hij herstart? Blijft opvraagbaar met "mem".
+static const char* resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "stroom aan";
+    case ESP_RST_SW:        return "software";
+    case ESP_RST_PANIC:     return "CRASH";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:       return "WAAKHOND";
+    case ESP_RST_DEEPSLEEP: return "diepe slaap";
+    case ESP_RST_BROWNOUT:  return "SPANNINGSDIP";
+    case ESP_RST_USB:       return "usb";
+    default:                return "anders";
+  }
+}
+
 static void printMem() {
+  Serial.printf("[boot] oorzaak: %s (%d), draait %lu s\n", resetReason(), (int)esp_reset_reason(), millis() / 1000UL);
   Serial.printf("[mem] intern: boot %lu, voor BLE %lu, na BLE %lu, nu %u (grootste blok %u) | psram vrij %u\n",
                 (unsigned long)g_mem_boot, (unsigned long)g_mem_pre_ble,
                 (unsigned long)g_mem_post_ble,
@@ -1318,6 +1340,7 @@ void setup() {
   audio.setVolume(settings.volume());   // pas opgeslagen volume toe
   if (!power_mgr.begin())  Serial.println("doorgaan zonder power-info");
   if (!clock_rtc.begin())  Serial.println("doorgaan zonder RTC");
+  days::begin();
   photos::begin();
   forgetWifi();
   g_mem_pre_ble = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -2003,6 +2026,155 @@ static uint32_t g_walk_start_ms  = 0;
 static uint32_t g_scream_start_ms = 0;
 static constexpr uint32_t SCREAM_ANIM_MS = 4000;   // "chouchoute" (#29)
 
+static constexpr uint32_t PIPI_ANIM_MS = 6000;     // "pipi" (#42)
+static constexpr uint32_t SIT_ANIM_MS  = 10000;    // "assis" (#43): na het laatste snoepje
+static constexpr uint8_t  TREAT_QUEUE  = 5;        // snoepjes die nog mogen klaarliggen
+static constexpr uint32_t SICK_MAX_MS  = 9000;     // blijft hij omgekeerd: terug naar de ogen
+static uint32_t g_pipi_start_ms  = 0;
+static uint32_t g_sit_start_ms   = 0;
+static uint32_t g_sit_until_ms   = 0;
+static uint32_t g_treat_start_ms = 0;
+static bool     g_treat_active   = false;
+static uint8_t  g_treats_waiting = 0;
+static uint32_t g_sick_start_ms  = 0;
+
+static void startPipi(uint32_t now) {
+  g_mode          = AppMode::PIPI;
+  g_pipi_start_ms = now;
+}
+
+static void startSit(uint32_t now) {
+  g_mode           = AppMode::SIT;
+  g_sit_start_ms   = now;
+  g_sit_until_ms   = now + SIT_ANIM_MS;
+  g_treat_active   = false;
+  g_treats_waiting = 0;
+}
+
+static void giveTreat(uint32_t now) {
+  if (!g_treat_active) {
+    g_treat_active   = true;
+    g_treat_start_ms = now;
+  } else if (g_treats_waiting < TREAT_QUEUE) {
+    g_treats_waiting++;
+  }
+  Serial.printf(">>> snoepje (%u wachten)\n", g_treats_waiting);
+}
+
+// Tikken = snoepje; vegen = stoppen (een tik mag hem hier niet wegsturen).
+static void handleSitInput(TouchEvent te) {
+  const uint32_t now = millis();
+  if (te == TouchEvent::SINGLE_TAP) {
+    giveTreat(now);
+  } else if (te == TouchEvent::DOUBLE_TAP) {
+    giveTreat(now);
+    giveTreat(now);
+  } else {
+    g_mode = AppMode::EYES;
+  }
+}
+
+static bool renderSit(uint32_t now) {
+  if (g_treat_active && (int32_t)(now - g_treat_start_ms) >= scenes::TREAT_MS) {
+    g_treat_active = false;
+    g_sit_until_ms = now + SIT_ANIM_MS;
+    if (g_treats_waiting) {
+      g_treats_waiting--;
+      g_treat_active   = true;
+      g_treat_start_ms = now;
+    }
+  }
+  if (!g_treat_active && (int32_t)(now - g_sit_until_ms) >= 0) return false;
+  // `now` kan net voor de start liggen (zelfde frame): niet laten onderlopen.
+  const int32_t t   = (int32_t)(now - g_sit_start_ms);
+  const int32_t eat = (int32_t)(now - g_treat_start_ms);
+  scenes::drawSit(gfx, t < 0 ? 0 : t, g_treat_active ? (eat < 0 ? 0 : eat) : -1);
+  return true;
+}
+
+// Ondersteboven (#41). Rechtop meet de versnellingsmeter +Y = omhoog bij
+// schermrotatie 1 (gemeten in de behuizing). Andere rotaties draaien mee;
+// het teken bij een kwartslag is niet op het toestel gecontroleerd.
+static float uprightness() {
+  const MotionSample& s = imu.lastSample();
+  switch ((settings.orientation() + 3) & 3) {
+    case 0:  return s.ay;
+    case 1:  return s.ax;
+    case 2:  return -s.ay;
+    default: return -s.ax;
+  }
+}
+
+static bool g_upside_down = false;
+
+static void tickUpsideDown(uint32_t now) {
+  constexpr uint32_t HOLD_MS = 700;   // even volhouden, anders telt elke zwaai
+  static uint32_t since = 0;
+  static bool     timing = false;
+  const float up = uprightness();
+  const bool  want = g_upside_down ? up < -0.3f : up < -0.65f;   // hysterese
+  if (want == g_upside_down) { timing = false; return; }
+  if (!timing) { timing = true; since = now; return; }
+  if (now - since < HOLD_MS) return;
+  timing        = false;
+  g_upside_down = want;
+  if (want) {
+    Serial.println(">>> ONDERSTEBOVEN (misselijk)");
+    noteInteraction();
+    g_mode          = AppMode::SICK;
+    g_sick_start_ms = now;
+  }
+}
+
+// Bericht van de dag onder de ogen (#41): de hele dag, alleen als de klok klopt.
+static String g_day_msg;
+static bool   g_day_love = false;    // "aime" in de tekst: roze met een hartje
+
+static void tickDayMessage(uint32_t now) {
+  static uint32_t last = 0;
+  static bool     first = true;
+  if (!first && now - last < 1000) return;
+  first = false;
+  last  = now;
+  const char* text = nullptr;
+  bool love = false;
+  if (clock_rtc.trusted()) {
+    const time_t t = time(nullptr);
+    struct tm tm_v;
+    localtime_r(&t, &tm_v);
+    text = days::textFor(tm_v.tm_mon + 1, tm_v.tm_mday);
+    love = text && strstr(text, "aime");
+  }
+  if (!text) text = "";
+  // Tegen inbranden: elke minuut een paar pixels verder (zie dayMessageRect).
+  static uint32_t minute = 0;
+  const bool moved = text[0] && now / 60000 != minute;
+  minute = now / 60000;
+  if (g_day_msg != text) {
+    g_day_msg  = text;
+    g_day_love = love;
+    Serial.printf("[dag] bericht: \"%s\"\n", text);
+    eyes.invalidate();
+  } else if (moved) {
+    eyes.invalidate();
+  }
+}
+
+static void drawHeart(int16_t cx, int16_t cy, int16_t r, uint16_t col);
+
+static void drawDayMessage(uint32_t now) {
+  static const int8_t SHIFT[] = {0, 3, 6, 3, 0, -3, -6, -3};
+  const int16_t dx = SHIFT[(now / 60000) % 8], dy = SHIFT[(now / 60000 + 2) % 8] / 2;
+  const uint16_t col = g_day_love ? 0xFBD3 : 0xFE8F;
+  const int16_t w = (int16_t)g_day_msg.length() * 18 - 3;   // tekstgrootte 3
+  gfx->setTextSize(3);
+  gfx->setTextColor(col);
+  gfx->setCursor(LCD_WIDTH / 2 - w / 2 + dx, 345 + dy);
+  gfx->print(g_day_msg);
+  if (g_day_love) drawHeart(LCD_WIDTH / 2 + dx, 398 + dy, 15, col);
+}
+
+
 static void screenOff() {
   if (g_screen_off) return;
   Serial.println(">>> scherm uit (PWR)");
@@ -2064,6 +2236,7 @@ static void tickVoice() {
     eyes.setAutoBlink(false);
     g_stare_until_ms  = now + VULK_STARE_MS;
     g_listen_until_ms = now + VOICE_LISTEN_MS;
+    audio.consumeClap();   // een klap van ervoor telt niet (#41)
     // Geen blaf: de rand van het scherm licht op zolang hij luistert.
     return;
   }
@@ -2113,6 +2286,14 @@ static void tickVoice() {
       Serial.println(">>> CHOUCHOUTE (schreeuw)");
       g_mode = AppMode::SCREAM;
       g_scream_start_ms = now;
+      break;
+    case voice::Command::PIPI:
+      Serial.println(">>> PIPI");
+      startPipi(now);
+      break;
+    case voice::Command::SIT:
+      Serial.println(">>> ASSIS");
+      startSit(now);
       break;
     default:
       break;
@@ -2471,7 +2652,7 @@ static void tickScreenSaver(uint32_t now) {
 //   pupil off  -> originele Lumo-capsules
 // Wordt bewaard in NVS. Later ook instelbaar via de Android-app (#10).
 static void tickSerialCommands() {
-  static char    line[32];
+  static char    line[48];
   static uint8_t len = 0;
   while (Serial.available() > 0) {
     const char c = (char)Serial.read();
@@ -2515,6 +2696,37 @@ static void tickSerialCommands() {
       g_mode = AppMode::WALK;
       g_walk_start_ms = millis();
       noteInteraction();
+    } else if (strcmp(line, "pipi") == 0) {
+      startPipi(millis());
+      noteInteraction();
+    } else if (strcmp(line, "sit") == 0) {
+      startSit(millis());
+      noteInteraction();
+    } else if (strcmp(line, "treat") == 0) {
+      if (g_mode == AppMode::SIT) giveTreat(millis());
+    } else if (strcmp(line, "sick") == 0) {
+      g_mode = AppMode::SICK;
+      g_sick_start_ms = millis();
+      noteInteraction();
+    } else if (strcmp(line, "imu") == 0) {
+      const MotionSample& s = imu.lastSample();
+      Serial.printf("[imu] %.2f %.2f %.2f | rechtop %.2f | omgekeerd %d\n",
+                    s.ax, s.ay, s.az, uprightness(), g_upside_down);
+    } else if (strcmp(line, "day") == 0) {
+      days::print();
+      const time_t t = time(nullptr);
+      struct tm tm_v;
+      localtime_r(&t, &tm_v);
+      Serial.printf("[dag] nu %02d/%02d/%04d %02d:%02d, klok %s\n", tm_v.tm_mday, tm_v.tm_mon + 1,
+                    tm_v.tm_year + 1900, tm_v.tm_hour, tm_v.tm_min,
+                    clock_rtc.trusted() ? "betrouwbaar" : "ONBEKEND");
+    } else if (strncmp(line, "day ", 4) == 0) {
+      // "day 25/12 Joyeux Noel"; zonder tekst = wissen.
+      unsigned d = 0, mo = 0;
+      int used = 0;
+      const int n = sscanf(line + 4, "%u/%u %n", &d, &mo, &used);
+      const bool ok = n == 2 && days::set(mo, d, used ? line + 4 + used : "");
+      Serial.println(ok ? "[dag] opgeslagen" : "[dag] ongeldig");
     } else if (strncmp(line, "i2c ", 4) == 0) {
       // Diagnose: "i2c w AA RR VV" / "i2c r AA RR" (hex).
       char op = 0;
@@ -2529,7 +2741,7 @@ static void tickSerialCommands() {
         Serial.printf("[i2c] r %02X %02X = %02X\n", a, r, Wire.available() ? Wire.read() : 0xEE);
       }
     } else if (line[0] != '\0') {
-      Serial.println("[cmd] onbekend; gebruik: pupil on|off, voice, phon, rec, walk, i2c r|w, ble, mem, temp, sleep");
+      Serial.println("[cmd] onbekend; gebruik: pupil on|off, voice, phon, rec, walk, pipi, sit, treat, sick, imu, day, i2c r|w, ble, mem, temp, sleep");
     }
   }
 }
@@ -2673,6 +2885,7 @@ void loop() {
   settings.tick(now);
   tickSerialCommands();
   tickBootButton(now);
+  tickDayMessage(now);
 
   // Interactie-activiteit detecteren voor het deep-sleep timeout.
   if (imu.peekEvent() != MotionEvent::NONE || touch.peekEvent() != TouchEvent::NONE ||
@@ -2687,7 +2900,9 @@ void loop() {
   // LET OP: verse millis() i.p.v. `now`. noteInteraction()/triggerEmotion()
   // zetten g_last_interaction_ms met millis() NA het begin van deze frame;
   // `now - last` zou dan onderlopen (~4 miljard ms) en Lumo direct laten slapen.
-  if (on_battery && millis() - g_last_interaction_ms > SLEEP_TIMEOUT_MS) {
+  // Op een dag met een bericht (#41) blijft hij wakker, tot de accu op 20 % is.
+  const bool stay_awake = g_day_msg.length() && g_power.percent > 20;
+  if (on_battery && !stay_awake && millis() - g_last_interaction_ms > SLEEP_TIMEOUT_MS) {
     goToDeepSleep();
   }
 
@@ -2704,6 +2919,10 @@ void loop() {
     return;
   }
 
+  tickUpsideDown(now);
+  // Misselijk (#41): het schudden hoort erbij, niet ook nog schrikken.
+  if (g_mode == AppMode::SICK) imu.consumeEvent();
+
   // IMU pickup werkt in elk scherm: een schrikmoment overschrijft alles.
   if (imu.peekEvent() == MotionEvent::PICKED_UP) {
     imu.consumeEvent();
@@ -2718,14 +2937,18 @@ void loop() {
   tickBle(now);
   tickAgendaReminder(now);
 
-  // Clap-detectie: iemand klapt naast Lumo -> SURPRISED.
+  // Klappen telt alleen terwijl hij luistert, na "Vulk" (#41): dan blaft hij.
   if (audio.clapPending()) {
     audio.consumeClap();
-    // Negeren als Lumo zelf net geluid maakt (anders feedback van speaker).
-    // Voor v1: accepteren en laat de debounce in de mic-task het afhandelen.
-    Serial.println(">>> SURPRISED (clap)");
-    g_mode = AppMode::EYES;
-    triggerEmotion(Emotion::SURPRISED, SURPRISED_DURATION_MS, 1.0f);
+    if (g_listen_until_ms) {
+      Serial.println(">>> BLAF (klap na Vulk)");
+      g_listen_until_ms = 0;
+      g_stare_until_ms  = 0;
+      eyes.setAutoBlink(true);
+      g_mode = AppMode::EYES;
+      triggerEmotion(Emotion::HAPPY, SURPRISED_DURATION_MS, 0.3f);
+      audio.playScream();   // de blaf
+    }
   }
 
   // Aaien (#7) voor de event-routering: bij loslaten na een aai-emotie
@@ -2750,6 +2973,9 @@ void loop() {
         case AppMode::MEDIA:    handleMediaInput(te);        break;
         case AppMode::WALK:     g_mode = AppMode::EYES;      break;   // tik = stoppen
         case AppMode::SCREAM:   g_mode = AppMode::EYES;      break;
+        case AppMode::PIPI:     g_mode = AppMode::EYES;      break;
+        case AppMode::SICK:     g_mode = AppMode::EYES;      break;
+        case AppMode::SIT:      handleSitInput(te);          break;
         default:                handleSubscreenInput(te);    break;
       }
     }
@@ -2811,6 +3037,23 @@ void loop() {
     }
     s_menu_drawn    = true;     // canvas bevat de scene: ogen straks volledig wissen
     s_last_menu_key = 0;
+  } else if (g_mode == AppMode::PIPI || g_mode == AppMode::SIT || g_mode == AppMode::SICK) {
+    bool busy;
+    if (g_mode == AppMode::SIT) {
+      busy = renderSit(now);
+    } else {
+      const bool    pipi = g_mode == AppMode::PIPI;
+      const int32_t dt   = (int32_t)(now - (pipi ? g_pipi_start_ms : g_sick_start_ms));
+      const uint32_t t   = dt < 0 ? 0 : (uint32_t)dt;
+      busy = pipi ? t < PIPI_ANIM_MS
+                  : t < SICK_MAX_MS && (g_upside_down || t < 2500);   // even natrillen
+      if (busy && pipi) scenes::drawPipi(gfx, t);
+      if (busy && !pipi) scenes::drawSick(gfx, t);
+    }
+    if (busy) gfx->flush();
+    else      g_mode = AppMode::EYES;
+    s_menu_drawn    = true;
+    s_last_menu_key = 0;
   } else if (g_mode == AppMode::EYES) {
     eyes.tick(now);
     // Na een menu staat er nog andere inhoud op de canvas: volledig wissen.
@@ -2823,6 +3066,7 @@ void loop() {
     s_overlay_prev = overlay;
     const uint32_t t0 = micros();
     eyes.render();
+    if (g_day_msg.length()) drawDayMessage(now);
     if (g_stick_active && !drawStickAnimation()) {
       g_stick_active = false;
       eyes.setLookTarget(0.0f, 0.0f);
@@ -2858,7 +3102,10 @@ void loop() {
         case AppMode::MEDIA:       renderMedia();             break;
         case AppMode::EYES:
         case AppMode::WALK:
-        case AppMode::SCREAM:      break;   // hierboven afgehandeld
+        case AppMode::SCREAM:
+        case AppMode::PIPI:
+        case AppMode::SIT:
+        case AppMode::SICK:        break;   // hierboven afgehandeld
       }
       gfx->flush();
       s_last_menu_key = key;

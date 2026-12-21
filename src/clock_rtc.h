@@ -15,7 +15,12 @@ class ClockRtc {
   // overleeft.
   bool saveSystemTimeToRtc();
 
+  // Klopt de tijd? false als de RTC stil heeft gestaan (accu helemaal leeg)
+  // en nog niemand de tijd opnieuw gezet heeft.
+  bool trusted() const { return _trusted; }
+
  private:
+  bool _trusted = false;
   bool _ready = false;
 };
 

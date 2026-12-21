@@ -1,0 +1,22 @@
+#pragma once
+
+#include <Arduino_GFX_Library.h>
+#include <stdint.h>
+
+// Animaties over het hele scherm (466x466), opgebouwd uit eenvoudige vormen.
+// Alle functies tekenen alleen een frame; tijd en verloop beheert main.cpp.
+namespace scenes {
+
+// "Pipi" (#42): shiba staat te wachten voor een bezette wc.
+void drawPipi(Arduino_GFX* g, uint32_t t);
+
+// "Assis" (#43): shiba gaat zitten en wacht. eat_ms = ms sinds het laatste
+// snoepje is gegeven, of -1 als hij niet eet.
+constexpr int32_t TREAT_FLY_MS = 360;    // snoepje vliegt naar zijn bek
+constexpr int32_t TREAT_MS     = 1500;   // vliegen + opeten
+void drawSit(Arduino_GFX* g, uint32_t t, int32_t eat_ms);
+
+// Ondersteboven (#41): misselijke groene kop, zoals de emoji.
+void drawSick(Arduino_GFX* g, uint32_t t);
+
+}  // namespace scenes

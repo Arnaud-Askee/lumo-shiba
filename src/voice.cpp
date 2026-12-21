@@ -95,11 +95,24 @@ const sr_cmd_t COMMANDS[] = {
   {(int)Command::SCREAM,  "shoo chute"},
   {(int)Command::SCREAM,  "shoe shoe"},
   {(int)Command::SCREAM,  "shush oot"},
+  // "pipi" /pipi/: bestaat in het Engels.
+  {(int)Command::PIPI,    "pee pee"},
+  {(int)Command::PIPI,    "peepee"},
+  {(int)Command::PIPI,    "pipi"},
+  {(int)Command::PIPI,    "pippy"},
+  {(int)Command::PIPI,    "bee bee"},
+  // "assis" /asi/.
+  {(int)Command::SIT,     "ah see"},
+  {(int)Command::SIT,     "assi"},
+  {(int)Command::SIT,     "a sea"},
+  {(int)Command::SIT,     "us see"},
+  {(int)Command::SIT,     "ass see"},
+  {(int)Command::SIT,     "ah sea"},
 };
 
 const char* command_name(int id) {
-  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM"};
-  return (id >= 0 && id < 8) ? N[id] : "?";
+  static const char* const N[] = {"VULK", "STICK", "PHOTOS", "CLOCK", "WEATHER", "HUG", "WALK", "SCREAM", "PIPI", "SIT"};
+  return (id >= 0 && id < 10) ? N[id] : "?";
 }
 
 volatile int8_t g_pending = (int8_t)Command::NONE;
@@ -164,7 +177,7 @@ void initTask(void*) {
                                  onEvent, nullptr);
   if (err == ESP_OK) {
     g_running = true;
-    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute)");
+    Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis)");
   } else {
     g_start_err = (int)err;
     Serial.printf("[voice] ESP-SR start faalde (%d) -- alleen klap-detectie. "
