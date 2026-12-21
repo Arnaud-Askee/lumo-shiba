@@ -1,6 +1,6 @@
-# lumo_app
+# Vulc (appli Android)
 
-Appli compagnon de Lumo (Shiba)
+Appli compagnon de Vulc
 
 ## Getting Started
 

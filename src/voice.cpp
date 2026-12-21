@@ -187,9 +187,13 @@ void onEvent(void* /*arg*/, sr_event_t event, int command_id, int phrase_id) {
 
 void initTask(void*) {
   while (!audio.micReady()) vTaskDelay(pdMS_TO_TICKS(50));
+  // Het laden vraagt duizenden kleine stukjes: ook die naar de PSRAM, anders
+  // bleven er ~100 bytes intern RAM over en crashte hij soms (#47).
+  heap_caps_malloc_extmem_enable(0);
   const esp_err_t err = lumo_sr_start(fill, nullptr, SR_CHANNELS_STEREO, SR_MODE_COMMAND, "MN",
                                  COMMANDS, sizeof(COMMANDS) / sizeof(COMMANDS[0]),
                                  onEvent, nullptr);
+  heap_caps_malloc_extmem_enable(64);   // zoals in setup()
   if (err == ESP_OK) {
     g_running = true;
     Serial.println("[voice] luistert naar: vulk (+ stick, photos, heure, meteo, calin, balade, chouchoute, pipi, assis, fromage)");

@@ -4,7 +4,7 @@
 
 // Bluetooth Low Energy voor de Android-app (#10).
 //
-// GATT-service "Lumo" (UUID-basis 5b1a0000-6c75-4d6f-9e2a-8f3c1d2e4b70):
+// GATT-service "Vulc" (UUID-basis 5b1a0000-6c75-4d6f-9e2a-8f3c1d2e4b70):
 //   ...0001 INFO      read          JSON: fw, batterij, laden, foto's
 //   ...0002 SETTINGS  read/write/notify  JSON: eye_color (RGB565), volume
 //                                   0-100, lang (fr/en/nl/es), orientation
@@ -49,7 +49,7 @@
 // toepassen (I2C, scherm, NVS) gebeurt in loop() via de take*()-functies.
 namespace ble {
 
-void begin();                       // naam "Lumo-XXXX"
+void begin();                       // naam "Vulc-XXXX"
 // Pas zichtbaar worden als ESP-SR geladen is (#36): de telefoon verbindt
 // binnen een seconde opnieuw, en een verbinding midden in het laden kreeg geen
 // geheugen meer ("BLE_INIT: Malloc failed"). Daarna antwoordde de GATT-server

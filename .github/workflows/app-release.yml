@@ -1,4 +1,4 @@
-name: Build & Release APK (appli Lumo)
+name: Build & Release APK (appli Vulc)
 
 # Un tag "app-vX.Y.Z" construit l'APK de l'appli Android (dossier app/) et le
 # publie dans une release GitHub. Les tags du firmware ne déclenchent rien ici.
@@ -66,7 +66,7 @@ jobs:
       - name: Rename and verify APK
         run: |
           SRC=build/app/outputs/flutter-apk/app-release.apk
-          DST=build/app/outputs/flutter-apk/lumo.apk
+          DST=build/app/outputs/flutter-apk/vulc.apk
           if [ ! -f "$SRC" ]; then
             echo "APK introuvable : le build a échoué."
             exit 1
@@ -78,22 +78,22 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
         with:
-          name: lumo-apk
-          path: app/build/app/outputs/flutter-apk/lumo.apk
+          name: vulc-apk
+          path: app/build/app/outputs/flutter-apk/vulc.apk
 
       - name: Create GitHub Release
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
         uses: softprops/action-gh-release@v2
         with:
-          name: "Appli Lumo ${{ github.ref_name }}"
+          name: "Appli Vulc ${{ github.ref_name }}"
           body: |
             ## Nouveautés
             _Décris ici les changements de cette version._
 
             ## Installation
-            1. Télécharge `lumo.apk` ci-dessous
+            1. Télécharge `vulc.apk` ci-dessous
             2. Ouvre-le depuis ton téléphone
             3. Si bloqué : Paramètres → Sécurité → **Installer des applis inconnues**
 
-            Firmware compatible : service BLE « Lumo » (INFO, SETTINGS, TIME, WEATHER).
-          files: app/build/app/outputs/flutter-apk/lumo.apk
+            Firmware compatible : celui de la même date ou plus récent.
+          files: app/build/app/outputs/flutter-apk/vulc.apk

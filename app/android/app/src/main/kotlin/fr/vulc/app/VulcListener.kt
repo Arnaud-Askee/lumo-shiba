@@ -1,4 +1,4 @@
-package com.lumoshiba.lumo_app
+package fr.vulc.app
 
 import android.app.Notification
 import android.content.ComponentName
@@ -28,7 +28,7 @@ import java.util.zip.CRC32
  * Rien n'est lu dans la boîte mail elle-même, et rien ne quitte le téléphone
  * sauf vers le chien.
  */
-class LumoListener : NotificationListenerService() {
+class VulcListener : NotificationListenerService() {
 
     companion object {
         val MAIL_APPS = setOf(
@@ -65,7 +65,7 @@ class LumoListener : NotificationListenerService() {
         recomputeMail()
         try {
             val m = getSystemService(MediaSessionManager::class.java)
-            val comp = ComponentName(this, LumoListener::class.java)
+            val comp = ComponentName(this, VulcListener::class.java)
             m.addOnActiveSessionsChangedListener(sessionsListener, comp, main)
             msm = m
             setControllers(m.getActiveSessions(comp))

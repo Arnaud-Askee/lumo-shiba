@@ -93,10 +93,28 @@ void begin() {
 
 size_t count() { return g_files.size(); }
 
-size_t totalBytes() { return g_mounted ? LittleFS.totalBytes() : 0; }
+// LittleFS loopt voor deze getallen door het hele filesystem: alleen opnieuw
+// vragen als er een foto bij kwam of wegging.
+static size_t   g_total = 0, g_used = 0;
+static uint32_t g_space_version = UINT32_MAX;
+
+static void refreshSpace() {
+  if (g_space_version == g_version) return;
+  g_total = LittleFS.totalBytes();
+  g_used  = LittleFS.usedBytes();
+  if (g_total) g_space_version = g_version;   // mislukt: volgende keer weer
+}
+
+size_t totalBytes() {
+  if (!g_mounted) return 0;
+  refreshSpace();
+  return g_total;
+}
+
 size_t usedBytes() {
   if (!g_mounted) return 0;
-  size_t used = LittleFS.usedBytes();
+  refreshSpace();
+  size_t used = g_used;
   for (const auto& it : g_all) {
     // Per blok van 4 KB, zoals LittleFS het bewaart.
     if (hidden(it.path)) used -= std::min(used, (size_t)((it.size + 4095) & ~4095u));

@@ -1,8 +1,9 @@
-package com.lumoshiba.lumo_app
+package fr.vulc.app
 
 import android.content.Context
 import android.content.SharedPreferences
 import java.text.Normalizer
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -11,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
  * préférences ne gardent que la configuration (adresse du chien, position).
  */
 object RelayHub {
-    const val PREFS = "lumo_relay"
+    const val PREFS = "vulc_relay"
 
     fun prefs(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -33,6 +34,60 @@ object RelayHub {
     @Volatile var media: Media? = null
     @Volatile var art: ByteArray? = null      // JPEG 272x272
     @Volatile var artId: Long = 0
+
+    // --- Chasse au trésor (#41) ---------------------------------------------
+    // La progression vit ici, sur le téléphone : l'appli et le relais (appli
+    // fermée) enregistrent au même endroit. Le chien ne retient rien.
+
+    /** Prévient l'écran Flutter qu'il y a du nouveau. */
+    @Volatile var onHunt: (() -> Unit)? = null
+
+    fun huntState(ctx: Context): Hunt.State {
+        val p = prefs(ctx)
+        return Hunt.State(
+            (p.getStringSet("hunt_found", null) ?: emptySet()).mapNotNull { it.toIntOrNull() }.toSet(),
+            (p.getStringSet("hunt_days", null) ?: emptySet()).toSet(),
+        )
+    }
+
+    /**
+     * Note un trésor annoncé par le chien. Renvoie le souvenir (1..3) que
+     * l'appelant doit montrer sur le chien, ou 0 (rien, ou le relais s'en charge).
+     */
+    @Synchronized
+    fun record(ctx: Context, id: Int): Int {
+        val p = prefs(ctx)
+        val before = huntState(ctx)
+        val c = Calendar.getInstance()
+        val day = String.format(java.util.Locale.US, "%04d-%02d-%02d",
+            c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+        val after = Hunt.record(before, id,
+            c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE), day,
+            p.getInt("weather_code", -1))
+        if (after == before) return 0
+        val gained = after.mask and before.mask.inv()
+        val slot = if (gained == 0) 0 else 32 - Integer.numberOfLeadingZeros(gained)
+        val e = p.edit()
+            .putStringSet("hunt_found", after.found.map { it.toString() }.toSet())
+            .putStringSet("hunt_days", after.days)
+        if (slot != 0) e.putInt("hunt_celebrate", slot)
+        e.commit()
+        onHunt?.invoke()
+        if (slot == 0) return 0
+        val s = service
+        if (s != null && s.ready) {
+            s.post { it.showSouvenir(slot) }
+            return 0
+        }
+        return slot
+    }
+
+    @Synchronized
+    fun resetHunt(ctx: Context) {
+        prefs(ctx).edit().remove("hunt_found").remove("hunt_days").remove("hunt_celebrate").commit()
+        service?.post { it.sendMask() }
+        onHunt?.invoke()
+    }
 
     @Volatile var listenerConnected = false
 

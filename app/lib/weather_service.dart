@@ -4,14 +4,14 @@ import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 
-import 'lumo_device.dart';
+import 'vulc_device.dart';
 
 /// Météo de la position du téléphone via Open-Meteo (gratuit, sans clé,
 /// usage non commercial, CC BY 4.0). Le téléphone sert de passerelle : le
 /// chien n'a plus besoin du Wi-Fi.
 class WeatherService {
   /// Renvoie null si la localisation est refusée ou indisponible.
-  static Future<LumoWeather?> fetch() async {
+  static Future<VulcWeather?> fetch() async {
     if (!await Geolocator.isLocationServiceEnabled()) return null;
     var perm = await Geolocator.checkPermission();
     if (perm == LocationPermission.denied) {
@@ -57,7 +57,7 @@ class WeatherService {
       // Pas de nom de ville : le chien affiche la météo sans.
     }
 
-    return LumoWeather(
+    return VulcWeather(
       temp: (cur['temperature_2m'] as num).toDouble(),
       code: (cur['weather_code'] as num).toInt(),
       isDay: (cur['is_day'] as num).toInt() == 1,

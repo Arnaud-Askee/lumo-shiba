@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <!-- Bluetooth Low Energy vers Lumo (#10) -->
+    <!-- Bluetooth Low Energy vers Vulc (#10) -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <!-- Android 12+ : recherche sans localisation, connexion -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application
-        android:label="Lumo"
+        android:label="Vulc"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -54,9 +54,9 @@
             android:foregroundServiceType="connectedDevice" />
         <!-- Accès aux notifications : mails et morceau en cours -->
         <service
-            android:name=".LumoListener"
+            android:name=".VulcListener"
             android:exported="true"
-            android:label="Lumo"
+            android:label="Vulc"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

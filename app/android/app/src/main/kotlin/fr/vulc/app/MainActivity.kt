@@ -1,4 +1,4 @@
-package com.lumoshiba.lumo_app
+package fr.vulc.app
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -24,22 +24,27 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * Pont entre l'écran Flutter et le relais natif (canal "lumo/relay").
+ * Pont entre l'écran Flutter et le relais natif (canal "vulc/relay").
  */
 class MainActivity : FlutterActivity() {
     private var calendarResult: MethodChannel.Result? = null
     private var photoResult: MethodChannel.Result? = null
+    private var channel: MethodChannel? = null
+    private var picked: Bitmap? = null      // photo choisie, en attente de recadrage
 
     companion object {
         const val REQ_PHOTO = 43
-        const val PHOTO_SIZE = 464      // veelvoud van 16 (JPEGDEC op de chien)
+        const val PHOTO_SIZE = 464      // multiple de 16 (décodeur JPEG du chien)
         const val PHOTO_MAX = 200 * 1024
+        const val PICK_MAX = 1600       // côté le plus long proposé au recadrage
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "lumo/relay")
-            .setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vulc/relay")
+        channel = ch
+        RelayHub.onHunt = { runOnUiThread { channel?.invokeMethod("huntChanged", null) } }
+        ch.setMethodCallHandler { call, result ->
                 val p = RelayHub.prefs(this)
                 when (call.method) {
                     "start" -> {
@@ -63,6 +68,7 @@ class MainActivity : FlutterActivity() {
                         call.argument<Boolean>("details")?.let { e.putBoolean("details", it) }
                         call.argument<Double>("lat")?.let { e.putFloat("lat", it.toFloat()) }
                         call.argument<Double>("lon")?.let { e.putFloat("lon", it.toFloat()) }
+                        call.argument<Int>("code")?.let { e.putInt("weather_code", it) }
                         call.argument<String>("city")?.let { e.putString("city", it) }
                         e.apply()
                         // Détails changés : renvoyer agenda et mails.
@@ -70,6 +76,38 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "status" -> result.success(status())
+                    "hunt" -> {
+                        val s = RelayHub.huntState(this)
+                        result.success(mapOf(
+                            "found" to s.found.toList(),
+                            "mask" to s.mask,
+                            "celebrate" to p.getInt("hunt_celebrate", 0),
+                        ))
+                    }
+                    "treasure" -> result.success(RelayHub.record(this, call.argument<Int>("id") ?: -1))
+                    "celebrated" -> {
+                        p.edit().remove("hunt_celebrate").apply()
+                        result.success(true)
+                    }
+                    "resetHunt" -> {
+                        RelayHub.resetHunt(this)
+                        result.success(true)
+                    }
+                    "cropPhoto" -> {
+                        val src = picked
+                        val x = call.argument<Int>("x") ?: 0
+                        val y = call.argument<Int>("y") ?: 0
+                        val size = call.argument<Int>("size") ?: 0
+                        if (src == null || size <= 0) {
+                            result.success(null)
+                        } else {
+                            val main = Handler(Looper.getMainLooper())
+                            Thread {
+                                val b = try { cropPhoto(src, x, y, size) } catch (e: Exception) { null }
+                                main.post { result.success(b) }
+                            }.start()
+                        }
+                    }
                     "requestCalendar" -> {
                         if (hasCalendar()) {
                             result.success(true)
@@ -116,19 +154,25 @@ class MainActivity : FlutterActivity() {
         if (resultCode != RESULT_OK || uri == null) { res.success(null); return }
         val main = Handler(Looper.getMainLooper())
         Thread {
-            val bytes = try { preparePhoto(uri) } catch (e: Exception) { null }
-            main.post { res.success(bytes) }
+            val bmp = try { loadPhoto(uri) } catch (e: Exception) { null }
+            val out = ByteArrayOutputStream()
+            bmp?.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            main.post {
+                picked = bmp
+                res.success(if (bmp == null) null else mapOf(
+                    "jpeg" to out.toByteArray(), "width" to bmp.width, "height" to bmp.height))
+            }
         }.start()
     }
 
-    // Foto voor de chien: EXIF-rotatie, vierkant uit het midden, 464x464 JPEG.
-    private fun preparePhoto(uri: Uri): ByteArray? {
+    /** Photo de la galerie, remise à l'endroit (EXIF) et réduite. */
+    private fun loadPhoto(uri: Uri): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        val minSide = minOf(bounds.outWidth, bounds.outHeight)
-        if (minSide <= 0) return null
+        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+        if (maxSide <= 0) return null
         var sample = 1
-        while (minSide / (sample * 2) >= PHOTO_SIZE * 2) sample *= 2
+        while (maxSide / (sample * 2) >= PICK_MAX) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         var bmp = contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
@@ -149,8 +193,17 @@ class MainActivity : FlutterActivity() {
             bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
                 Matrix().apply { postRotate(deg) }, true)
         }
-        val side = minOf(bmp.width, bmp.height)
-        val sq = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+        val k = PICK_MAX.toFloat() / maxOf(bmp.width, bmp.height)
+        return if (k >= 1f) bmp else Bitmap.createScaledBitmap(
+            bmp, (bmp.width * k).toInt().coerceAtLeast(1), (bmp.height * k).toInt().coerceAtLeast(1), true)
+    }
+
+    /** Carré choisi dans l'appli, en JPEG 464x464 pour le chien. */
+    private fun cropPhoto(bmp: Bitmap, x0: Int, y0: Int, size: Int): ByteArray {
+        val side = size.coerceIn(1, minOf(bmp.width, bmp.height))
+        val x = x0.coerceIn(0, bmp.width - side)
+        val y = y0.coerceIn(0, bmp.height - side)
+        val sq = Bitmap.createBitmap(bmp, x, y, side, side)
         val scaled = Bitmap.createScaledBitmap(sq, PHOTO_SIZE, PHOTO_SIZE, true)
         var quality = 88
         while (true) {
@@ -178,7 +231,13 @@ class MainActivity : FlutterActivity() {
             "listener" to RelayHub.listenerConnected,
             "batteryExempt" to pm.isIgnoringBatteryOptimizations(packageName),
             "diag" to HashMap(RelayHub.diag),
+            "version" to packageManager.getPackageInfo(packageName, 0).versionName,
         )
+    }
+
+    override fun onDestroy() {
+        RelayHub.onHunt = null
+        super.onDestroy()
     }
 
     @SuppressLint("BatteryLife")

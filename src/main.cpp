@@ -205,7 +205,7 @@ static size_t g_photo_index = 0;
 // Schatten (#41). Wat de telefoon als gevonden kan noteren. 0..10 = de spraakcommando's
 // (voice::Command); de momenten van de dag leidt de telefoon zelf af.
 enum Treasure : uint8_t {
-  T_CARESS = 20, T_PICKUP, T_CLAP, T_TICKLE, T_WAKE, T_UPSIDE, T_TREAT,
+  T_CARESS = 20, T_PICKUP, T_CLAP, T_TICKLE, T_WAKE, T_UPSIDE, T_TREAT, T_MUSIC,
 };
 static void treasure(uint8_t id);
 
@@ -1329,7 +1329,11 @@ static void tickBle(uint32_t now) {
 #ifdef LUMO_NO_VOICE
     ble::allowAdvertising();
 #else
-    if (voice::settled() || now > 20000) ble::allowAdvertising();
+    // Zolang ESP-SR laadt is er bijna geen intern RAM: lezen uit flash mislukt
+    // dan en de foutmelding zelf liet hem crashen (#47). Er is toch nog niemand
+    // verbonden.
+    if (!voice::settled() && now < 20000) return;
+    ble::allowAdvertising();
 #endif
   }
 
@@ -1441,9 +1445,10 @@ static const char* resetReason() {
 
 static void printMem() {
   Serial.printf("[boot] oorzaak: %s (%d), draait %lu s\n", resetReason(), (int)esp_reset_reason(), millis() / 1000UL);
-  Serial.printf("[mem] intern: boot %lu, voor BLE %lu, na BLE %lu, nu %u (grootste blok %u) | psram vrij %u\n",
+  Serial.printf("[mem] intern: boot %lu, voor BLE %lu, na BLE %lu, minimum %u, nu %u (grootste blok %u) | psram vrij %u\n",
                 (unsigned long)g_mem_boot, (unsigned long)g_mem_pre_ble,
                 (unsigned long)g_mem_post_ble,
+                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -1467,7 +1472,11 @@ void setup() {
   Serial.begin(115200);
   g_mem_boot = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   delay(200);
-  Serial.println("Lumo boot");
+  Serial.println("Vulc boot");
+  // Het slot van de console nu aanmaken: later, met een vol geheugen, zou een
+  // foutmelding van ESP-IDF anders in abort() eindigen (#47).
+  printf("\n");
+  fflush(stdout);
   // Interne RAM is krap met ESP-SR + BLE: gewone malloc() vanaf 64
   // bytes naar de PSRAM (8 MB). Drivers die interne/DMA-RAM nodig hebben
   // vragen die expliciet aan met heap_caps_malloc() en blijven intern.
@@ -2068,6 +2077,9 @@ static constexpr int16_t ART_Y    = 50;
 static void renderMedia() {
   gfx->fillScreen(0x0000);
   const phone::Media& md = phone::media();
+  static bool told = false;   // schat: hij luistert mee
+  if (md.playing && !told) treasure(T_MUSIC);
+  told = md.playing;
   const int16_t ax = (LCD_WIDTH - ART_SIZE) / 2;
   bool drawn = false;
   if (phone::hasArt()) {
@@ -2389,6 +2401,7 @@ static void screenOff() {
 
 static void screenOn() {
   if (!g_screen_off) return;
+  treasure(T_WAKE);   // ook wakker via de linkerknop of "Vulk", niet alleen uit de diepe slaap
   Serial.println(">>> scherm aan");
   g_screen_off = false;
   panel->displayOn();

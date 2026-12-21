@@ -1,3 +1,12 @@
+# Vulc
+
+**Vulc** is a desk shiba: an expressive pair of eyes in a round AMOLED display, a voice he answers to, and an Android app. He is a personal, one-off build based on **[Lumo](https://github.com/Aymo/Lumo)** (GPL-3.0), which the rest of this page describes along with what was added.
+
+- `src/` — firmware (ESP32-S3)
+- `app/` — the Android app « Vulc »: photos, treasure hunt, settings, and the link that keeps him up to date (time, weather, calendar, mail, music) even when the app is closed
+
+---
+
 # Lumo
 
 **Lightweight Universal Moji OS** — open-source firmware that turns a small ESP32-S3 AMOLED display into an expressive, emotional desk companion.

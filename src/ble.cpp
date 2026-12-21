@@ -279,7 +279,7 @@ void begin() {
   uint8_t mac[6] = {};
   esp_read_mac(mac, ESP_MAC_BT);
   char name[16];
-  snprintf(name, sizeof(name), "Lumo-%02X%02X", mac[4], mac[5]);
+  snprintf(name, sizeof(name), "Vulc-%02X%02X", mac[4], mac[5]);
 
   if (g_active) return;
   const uint32_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);

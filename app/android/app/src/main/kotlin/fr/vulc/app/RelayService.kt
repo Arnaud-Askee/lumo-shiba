@@ -1,4 +1,4 @@
-package com.lumoshiba.lumo_app
+package fr.vulc.app
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -39,7 +39,7 @@ import java.util.concurrent.Executors
 /**
  * Relais en arrière-plan (#23, #28) : garde une connexion BLE vers le chien
  * et lui envoie l'heure, la météo, l'agenda, les mails et la musique, même
- * quand l'appli est fermée. Service de premier plan (notification « Lumo »).
+ * quand l'appli est fermée. Service de premier plan (notification « Vulc »).
  *
  * Android partage le lien BLE entre ce service et l'écran Flutter : les deux
  * peuvent être connectés au chien en même temps.
@@ -57,6 +57,7 @@ class RelayService : Service() {
         val NOTIF: UUID = uuid(6)
         val MEDIA: UUID = uuid(7)
         val ART: UUID = uuid(8)
+        val CTL: UUID = uuid(10)
 
         private const val CHANNEL = "relay"
         private const val NOTIF_ID = 1
@@ -78,7 +79,8 @@ class RelayService : Service() {
     private val net = Executors.newSingleThreadExecutor()
 
     private var gatt: BluetoothGatt? = null
-    private var ready = false
+    @Volatile var ready = false
+        private set
     private var mtu = 23
     private var busy = false
     private var failures = 0
@@ -98,11 +100,11 @@ class RelayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        thread = HandlerThread("lumo-relay").also { it.start() }
+        thread = HandlerThread("vulc-relay").also { it.start() }
         h = Handler(thread.looper)
         createChannel()
         ServiceCompat.startForeground(
-            this, NOTIF_ID, buildNotification("Recherche de Lumo…"),
+            this, NOTIF_ID, buildNotification("Recherche de Vulc…"),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
         )
@@ -177,8 +179,8 @@ class RelayService : Service() {
     // --- Notification de premier plan ---------------------------------------
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val ch = NotificationChannel(CHANNEL, "Relais Lumo", NotificationManager.IMPORTANCE_LOW)
-        ch.description = "Garde Lumo à jour : heure, météo, agenda, mails, musique"
+        val ch = NotificationChannel(CHANNEL, "Lien avec Vulc", NotificationManager.IMPORTANCE_LOW)
+        ch.description = "Heure, météo, agenda, mails et musique pour Vulc"
         getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
     }
 
@@ -188,7 +190,7 @@ class RelayService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("Lumo")
+            .setContentTitle("Vulc")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(open)
@@ -222,7 +224,7 @@ class RelayService : Service() {
         val dev: BluetoothDevice = adapter.getRemoteDevice(addr)
         // autoConnect : Android se reconnecte dès que le chien est à portée.
         gatt = dev.connectGatt(this, true, callback, BluetoothDevice.TRANSPORT_LE)
-        status("Recherche de Lumo…")
+        status("Recherche de Vulc…")
     }
 
     private val callback = object : BluetoothGattCallback() {
@@ -240,7 +242,7 @@ class RelayService : Service() {
                     queue.clear()
                     g.close()
                     if (gatt === g) gatt = null
-                    status("Lumo hors de portée")
+                    status("Vulc dort ou il est trop loin")
                     h.postDelayed({ if (gatt == null) connect() }, 3000)
                 }
             }
@@ -256,7 +258,7 @@ class RelayService : Service() {
         override fun onServicesDiscovered(g: BluetoothGatt, st: Int) {
             h.post {
                 if (g.getService(SERVICE) == null) {
-                    status("Ce n'est pas un Lumo")
+                    status("Ce n'est pas Vulc")
                     g.disconnect()
                     return@post
                 }
@@ -264,9 +266,25 @@ class RelayService : Service() {
                 ready = true
                 lastSent.clear()
                 sentArtId = 0
-                status("Connecté à Lumo")
+                status("Relié à Vulc")
+                // Écoute les trésors (#41). Le chien envoie sans vérifier
+                // l'abonnement : l'appli peut donc couper le sien sans nous
+                // rendre sourds.
+                g.getService(SERVICE)?.getCharacteristic(CTL)
+                    ?.let { g.setCharacteristicNotification(it, true) }
                 pushAll()
             }
+        }
+
+        override fun onCharacteristicChanged(
+            g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray,
+        ) = onCtl(c.uuid, value)
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            // À partir d'Android 13, seule la version ci-dessus est appelée.
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) onCtl(c.uuid, c.value ?: return)
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, st: Int) {
@@ -325,6 +343,7 @@ class RelayService : Service() {
     }
 
     private fun pushAll() {
+        sendMask()   // d'abord : le chien attend ce message pour annoncer ses trésors
         sendTime()
         val cached = RelayHub.prefs(this).getString("weather_json", null)
         if (cached != null) sendJson("weather", WEATHER, cached, true)
@@ -332,6 +351,33 @@ class RelayService : Service() {
         sendAgenda(true)
         sendMail(true)
         sendMedia(true)
+    }
+
+    // --- Chasse au trésor (#41) -----------------------------------------------
+    private fun onCtl(uuid: UUID, v: ByteArray) {
+        if (uuid != CTL || v.size < 2 || v[0].toInt() != 0x10) return
+        val id = v[1].toInt() and 0xFF
+        h.post { RelayHub.record(this, id) }
+    }
+
+    /** Dit au chien quelles photos souvenirs sont gagnées. */
+    fun sendMask() {
+        if (!ready) return
+        val m = RelayHub.huntState(this).mask
+        queue.removeAll { it.tag == "mask" }
+        queue.addLast(Op("mask", CTL, byteArrayOf(5, m.toByte())))
+        pump()
+    }
+
+    /** Souvenir gagné : le chien le montre, une fois son animation finie. */
+    fun showSouvenir(slot: Int) {
+        sendMask()
+        h.postDelayed({
+            if (ready) {
+                queue.addLast(Op("show", CTL, byteArrayOf(4) + "s$slot.jpg".toByteArray()))
+                pump()
+            }
+        }, 7000)
     }
 
     // --- Heure ---------------------------------------------------------------
@@ -375,7 +421,8 @@ class RelayService : Service() {
                     .put("is_day", cur.getInt("is_day") == 1)
                     .put("city", RelayHub.ascii(city, 39))
                     .toString()
-                p.edit().putString("weather_json", w).apply()
+                p.edit().putString("weather_json", w)
+                    .putInt("weather_code", cur.getInt("weather_code")).apply()
                 h.post {
                     lastWeatherMs = System.currentTimeMillis()
                     RelayHub.diag["weather"] = "météo à jour"
