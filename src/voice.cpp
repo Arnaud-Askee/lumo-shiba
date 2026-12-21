@@ -48,6 +48,16 @@ const sr_cmd_t COMMANDS[] = {
   {(int)Command::WEATHER, "may day oh"},
   {(int)Command::WEATHER, "la may tay oh"},
   {(int)Command::WEATHER, "weather"},
+  // Rechtstreeks in fonemen (#40): "météo" werd gehoord als mengsels van
+  // MdTm b / MmTfb / Md Tdb, net naast de varianten hierboven (score ~0,06).
+  // d = ey (é), m = ie, f = e, b = oo.
+  {(int)Command::WEATHER, "=MdTdb"},
+  {(int)Command::WEATHER, "=MdTmb"},
+  {(int)Command::WEATHER, "=MdTfb"},
+  {(int)Command::WEATHER, "=MmTdb"},
+  {(int)Command::WEATHER, "=MmTmb"},
+  {(int)Command::WEATHER, "=MfTmb"},
+  {(int)Command::WEATHER, "=Ln MdTdb"},
   {(int)Command::HUG,     "calin"},       // /kalɛ̃/
   {(int)Command::HUG,     "ka lan"},
   {(int)Command::HUG,     "kah lahn"},

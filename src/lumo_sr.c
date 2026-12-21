@@ -392,7 +392,7 @@ esp_err_t lumo_sr_start(
   log_d("init wakenet");
   afe_config_t *afe_config = afe_config_init(input_format, models, AFE_TYPE_SR, AFE_MODE_LOW_COST);
   // Lumo: geen wake word (alleen commando-modus) en geheugen zoveel mogelijk
-  // in PSRAM, zodat er intern RAM overblijft voor Wi-Fi/TLS.
+  // in PSRAM, zodat er intern RAM overblijft voor BLE.
   afe_config->wakenet_init      = false;
   afe_config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
   // AGC: de standaard-modus haalt zijn gain uit WakeNet, dat hier uit staat.
@@ -416,7 +416,10 @@ esp_err_t lumo_sr_start(
   esp_mn_commands_alloc((esp_mn_iface_t *)g_sr_data->multinet, (model_iface_data_t *)g_sr_data->model_data);
   log_i("add %lu commands", (unsigned long)cmd_number);
   for (size_t i = 0; i < cmd_number; i++) {
-    char *phonemes = flite_g2p(sr_commands[i].str, 1);
+    // "=..." zijn kant-en-klare fonemen (#40): voor Franse klanken waar geen
+    // Engelse spelling voor bestaat.
+    char *phonemes = sr_commands[i].str[0] == '=' ? strdup(sr_commands[i].str + 1)
+                                                  : flite_g2p(sr_commands[i].str, 1);
     if (phonemes == NULL) {
       g_stats.g2p_failed++;
       log_e("failed to generate phonemes for cmd[%d] phrase[%lu]:'%s'", sr_commands[i].command_id, (unsigned long)i, sr_commands[i].str);
