@@ -53,7 +53,8 @@ class HuntTest {
     @Test fun paliers() {
         assertEquals(0, Hunt.State(Hunt.IDS.take(9).toSet()).mask)
         assertEquals(1, Hunt.State(Hunt.IDS.take(10).toSet()).mask)
-        assertEquals(3, Hunt.State(Hunt.IDS.take(31).toSet()).mask)
+        assertEquals(3, Hunt.State(Hunt.IDS.take(29).toSet()).mask)
+        assertEquals(7, Hunt.State(Hunt.IDS.take(30).toSet()).mask)
         assertEquals(7, Hunt.State(Hunt.IDS).mask)
     }
 }

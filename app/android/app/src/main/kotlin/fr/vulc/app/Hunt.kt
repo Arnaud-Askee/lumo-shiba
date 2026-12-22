@@ -18,7 +18,7 @@ object Hunt {
     val IDS: Set<Int> = ((0..LAST_WORD) + (20..29) + (EVENING..RAIN) + PEEK).toSet()
 
     /** Nombre de trésors qui débloque chaque photo souvenir. */
-    val STEPS = intArrayOf(10, 20, 32)
+    val STEPS = intArrayOf(10, 20, 30)
 
     data class State(val found: Set<Int> = emptySet(), val days: Set<String> = emptySet()) {
         /** Bit 0 = premier souvenir. */

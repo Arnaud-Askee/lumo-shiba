@@ -9,6 +9,6 @@ void main() {
       expect(File(t.clip).existsSync(), isTrue, reason: '${t.label} (${t.clip})');
     }
     expect(Directory('assets/clips').listSync().length, kTreasures.length);
-    expect(kSteps.last, kTreasures.length);
+    expect(kSteps.last, lessThanOrEqualTo(kTreasures.length));
   });
 }

@@ -20,7 +20,7 @@ class Treasure {
 }
 
 /// Nombre de trésors qui débloque chaque souvenir (Hunt.STEPS côté natif).
-const kSteps = [10, 20, 32];
+const kSteps = [10, 20, 30];
 
 const kFamilyIntro = {
   Family.words: 'Appelle Vulc par son nom, attends qu’il te regarde, puis dis un mot. '

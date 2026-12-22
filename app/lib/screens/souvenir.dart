@@ -13,7 +13,6 @@ class SouvenirScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final last = slot == kSteps.length;
     return Scaffold(
       backgroundColor: const Color(0xFF7E3220),
       body: SafeArea(
@@ -21,12 +20,9 @@ class SouvenirScreen extends StatelessWidget {
           padding: const EdgeInsets.all(20),
           child: Column(spacing: 20, children: [
             const Spacer(),
-            Text(last ? 'Le dernier souvenir !' : 'Un souvenir débloqué !',
+            Text('Un souvenir débloqué !',
                 textAlign: TextAlign.center, style: title(30, Colors.white)),
-            Text(
-                last
-                    ? 'Tu as trouvé les ${kSteps.last} trésors.'
-                    : 'Tu as trouvé ${kSteps[slot - 1]} trésors.',
+            Text('Tu as trouvé ${kSteps[slot - 1]} trésors.',
                 style: const TextStyle(fontSize: 16, color: kBlush)),
             Flexible(
               flex: 8,
@@ -45,7 +41,7 @@ class SouvenirScreen extends StatelessWidget {
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
               child:
-                  Text(last ? 'Fermer' : 'Continuer la chasse', style: title(16, Colors.white)),
+                  Text('Continuer la chasse', style: title(16, Colors.white)),
             ),
           ]),
         ),
