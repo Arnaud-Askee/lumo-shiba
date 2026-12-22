@@ -1,0 +1,17 @@
+﻿INSTALLER VULC SUR UN TÉLÉPHONE
+
+1. Sur l'ancien téléphone relié à Vulc : désinstaller l'appli.
+
+2. Sur le nouveau téléphone :
+   - Paramètres > À propos du téléphone > Informations sur le logiciel :
+     toucher 7 fois « Numéro de version ».
+   - Paramètres > Options de développement : activer « Débogage USB ».
+   - Samsung : si l'option est grisée ou si l'installation est refusée,
+     couper « Blocage automatique » dans Sécurité et confidentialité.
+
+3. Brancher le téléphone au PC et double-cliquer sur « Installer Vulc ».
+   Accepter « Autoriser le débogage USB ? » sur le téléphone.
+
+4. L'appli s'ouvre : Vulc allumé et tout près, toucher « Chercher Vulc ».
+
+5. À la fin : désactiver le débogage USB et remettre le blocage automatique.
