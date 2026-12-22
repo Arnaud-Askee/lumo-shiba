@@ -1,0 +1,28 @@
+VULC - fichiers d'impression 3D (versions finales)
+
+Ce dossier ne contient que les pièces dessinées pour Vulc. Les fichiers d'autres
+créateurs ne sont pas republiés ici : voir « À récupérer ailleurs ».
+
+1 - Coffret (cloche)
+    Cloche (Ivory White), retournée (dessus sur le plateau), sans supports.
+    Le décor brun de la cloche (tête de shiba) n'est pas fourni, voir plus bas :
+    la cloche s'imprime aussi sans lui.
+2 - Socle du coffret et rangement du câble
+    Socle (debout, sans support) + couvercle du compartiment (à plat).
+    Fente sur toute la hauteur pour glisser le câble.
+4 - Vulc (personnage)
+    Oreilles v4 (brun) : déjà orientées à plat. Importer chaque oreille avec son
+    « intérieur » (blanc/crème) comme un objet multi-pièces, ne pas tourner.
+    Queue v4 (brun) : parois renforcées autour du canal du câble ; « une pièce »,
+    ou corps + bout pour un bout crème.
+5 - Accessoires (tenon dans le trou carré du dessus de la tête)
+    Bonnet de Noël (rouge + blanc), Bois de renne, Petit nœud.
+    Debout, tenon en bas, supports arbre. Les fichiers « une pièce » s'impriment
+    en une seule couleur.
+
+À récupérer ailleurs
+    - Tête arrière, Tête avant (anneau), Bouton, Corps, Ventre : kit Hopper de
+      Creative Chance (brun ; anneau et ventre en blanc/crème).
+    - Support de charge (dock noir en 2 parties, « Deskimon ») : Creative Chance.
+    - Décor de la cloche : tête de shiba adaptée du modèle « pes-shiba-inu »
+      (MakerWorld), licence d'usage personnel.
